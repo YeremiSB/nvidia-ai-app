@@ -11,54 +11,98 @@ headers = {
     "Accept": "application/json",
 }
 
+# Colores de yeremisb.com
+NEGRO_YEREMISB = "#0a0e0a"        # fondo de página y AppBar
+VERDE_YEREMISB_CLARO = "#43d17a"  # texto, ícono, ProgressRing y botón enviar
+
+COLOR_USUARIO_BG = "#162316"  # burbuja del usuario (verde muy oscuro)
+COLOR_IA_BG = "#111511"       # burbuja de la IA (gris verdoso oscuro)
+
 
 class App:
     def __init__(self):
         self.esperando = False
         self.anim_task = None
+        self.historial = []  # lista de (rol, texto)
+
         self.campo = ft.TextField(
             label="Prompt",
             hint_text="Escribe tu mensaje...",
             expand=True,
         )
-        self.respuesta = ft.Text(value="", selectable=True, font_family="Space Grotesk")
-        self.respuesta_container = ft.Column(
-            [self.respuesta],
-            scroll=ft.ScrollMode.AUTO,
+        self.mensajes = ft.ListView(
             expand=True,
+            spacing=10,
+            auto_scroll=True,
+            padding=10,
+        )
+        self.cargando = ft.ProgressRing(
+            visible=False,
+            width=20,
+            height=20,
+            stroke_width=2,
+            color=VERDE_YEREMISB_CLARO,
+        )
+        self.btn_enviar = ft.IconButton(
+            icon=ft.Icons.SEND,
+            icon_color=VERDE_YEREMISB_CLARO,
+            tooltip="Enviar",
+            on_click=self.al_enviar,
         )
 
+    def _burbuja(self, rol, texto):
+        es_usuario = rol == "usuario"
+        return ft.Row(
+            alignment=ft.MainAxisAlignment.END if es_usuario else ft.MainAxisAlignment.START,
+            controls=[
+                ft.Container(
+                    content=ft.Text(
+                        texto,
+                        selectable=True,
+                        color="#ffffff" if es_usuario else "#e0e0e0",
+                        font_family="Space Grotesk",
+                    ),
+                    bgcolor=COLOR_USUARIO_BG if es_usuario else COLOR_IA_BG,
+                    padding=15,
+                    border_radius=15,
+                )
+            ],
+        )
+
+    def _agregar_mensaje(self, rol, texto):
+        self.historial.append((rol, texto))
+        self.mensajes.controls.append(self._burbuja(rol, texto))
+        self.page.update()
+
     async def animar(self):
-        puntos = ["·", "..", "...", ".."]
-        i = 0
         try:
             while self.esperando:
-                self.respuesta.value = puntos[i % len(puntos)]
+                self.cargando.visible = True
+                self.cargando.value = None  # modo indeterminado (gira continuamente)
                 self.page.update()
-                i += 1
-                await asyncio.sleep(0.35)
+                await asyncio.sleep(0.1)
         except asyncio.CancelledError:
-            pass
+            self.cargando.visible = False
+            self.page.update()
 
     async def al_enviar(self, e):
         if not api_key:
-            self.respuesta.value = "Falta la variable de entorno NVIDIA_API_KEY"
-            self.page.update()
+            self._agregar_mensaje("sistema", "Falta la variable de entorno NVIDIA_API_KEY")
             return
         prompt = self.campo.value
         if not prompt or self.esperando:
             return
 
-        # Detener animación previa si aún está corriendo
-        if self.anim_task and not self.anim_task.done():
-            self.anim_task.cancel()
-            try:
-                await self.anim_task
-            except asyncio.CancelledError:
-                pass
+        # Mostrar mensaje del usuario inmediatamente
+        self._agregar_mensaje("usuario", prompt)
+        self.campo.value = ""
+        self.page.update()
 
+        # Bloquear controles para evitar doble envío
         self.esperando = True
-        self.respuesta.value = "·"
+        self.campo.disabled = True
+        self.btn_enviar.disabled = True
+        self.cargando.visible = True
         self.page.update()
         self.anim_task = asyncio.create_task(self.animar())
 
@@ -77,14 +121,17 @@ class App:
             )
             resp.raise_for_status()
             data = resp.json()["choices"][0]["message"]["content"]
-            self.respuesta.value = data
+            self._agregar_mensaje("ia", data)
 
         except rq.RequestException as ex:
-            self.respuesta.value = f"Error en la petición: {ex}"
+            self._agregar_mensaje("sistema", f"Error en la petición: {ex}")
         except (KeyError, IndexError, json.JSONDecodeError) as ex:
-            self.respuesta.value = f"Error procesando respuesta: {ex}"
+            self._agregar_mensaje("sistema", f"Error procesando respuesta: {ex}")
         finally:
             self.esperando = False
+            self.cargando.visible = False
+            self.campo.disabled = False
+            self.btn_enviar.disabled = False
             if self.anim_task:
                 try:
                     await self.anim_task
@@ -95,15 +142,31 @@ class App:
     def main(self, page: ft.Page):
         self.page = page
         page.title = "Consulta IA"
+        page.bgcolor = NEGRO_YEREMISB  # fondo de la página
         # Registrar e importar la fuente Space Grotesk desde Google Fonts
         page.fonts = {
             "Space Grotesk": "https://fonts.gstatic.com/s/spacegrotesk/v22/V8mQoQDjQSkFtoMM3T6r8E7mF71Q-gOoraIAEj7oUUsj.ttf"
         }
         page.theme = ft.Theme(font_family="Space Grotesk")
+
+        # Barra superior de app con negro de yeremisb.com
+        page.appbar = ft.AppBar(
+            leading=ft.Icon(ft.Icons.AUTO_AWESOME, color=VERDE_YEREMISB_CLARO),
+            leading_width=40,
+            title=ft.Text(
+                "BAST AI",
+                size=24,
+                weight=ft.FontWeight.BOLD,
+                color=VERDE_YEREMISB_CLARO,
+                font_family="Space Grotesk",
+            ),
+            center_title=False,
+            bgcolor=NEGRO_YEREMISB,
+        )
+
         page.add(
-            ft.Text("BAST AI", size=40, color="#5bd487", font_family="Space Grotesk"),
-            self.respuesta_container,
-            ft.Row([self.campo, ft.Button("Enviar", on_click=self.al_enviar)]),
+            self.mensajes,
+            ft.Row([self.campo, self.cargando, self.btn_enviar]),
         )
 
 

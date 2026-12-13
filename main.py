@@ -67,7 +67,7 @@ class App:
                     bgcolor=COLOR_USUARIO_BG if es_usuario else COLOR_IA_BG,
                     padding=15,
                     border_radius=15,
-                    constraints=ft.BoxConstraints(max_width=ANCHO_MAX_BURBUJA),
+                    max_width=ANCHO_MAX_BURBUJA,
                 )
             ],
         )

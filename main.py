@@ -18,6 +18,8 @@ VERDE_YEREMISB_CLARO = "#43d17a"  # texto, ícono, ProgressRing y botón enviar
 COLOR_USUARIO_BG = "#162316"  # burbuja del usuario (verde muy oscuro)
 COLOR_IA_BG = "#111511"       # burbuja de la IA (gris verdoso oscuro)
 
+ANCHO_MAX_BURBUJA = 640  # máximo ancho de burbuja en pantallas grandes
+
 
 class App:
     def __init__(self):
@@ -65,6 +67,7 @@ class App:
                     bgcolor=COLOR_USUARIO_BG if es_usuario else COLOR_IA_BG,
                     padding=15,
                     border_radius=15,
+                    constraints=ft.BoxConstraints(max_width=ANCHO_MAX_BURBUJA),
                 )
             ],
         )
@@ -143,6 +146,7 @@ class App:
         self.page = page
         page.title = "Consulta IA"
         page.bgcolor = NEGRO_YEREMISB  # fondo de la página
+        page.padding = 0  # sin márgenes para usar todo el ancho
         # Registrar e importar la fuente Space Grotesk desde Google Fonts
         page.fonts = {
             "Space Grotesk": "https://fonts.gstatic.com/s/spacegrotesk/v22/V8mQoQDjQSkFtoMM3T6r8E7mF71Q-gOoraIAEj7oUUsj.ttf"
@@ -164,9 +168,55 @@ class App:
             bgcolor=NEGRO_YEREMISB,
         )
 
+        # Barra de entrada responsiva con ResponsiveRow
+        barra_entrada = ft.Container(
+            content=ft.ResponsiveRow(
+                [
+                    ft.Container(
+                        content=self.campo,
+                        col={"xs": 8, "sm": 9, "md": 10},
+                        padding=ft.Padding.only(left=10, right=5),
+                    ),
+                    ft.Container(
+                        content=self.cargando,
+                        col={"xs": 2, "sm": 1, "md": 1},
+                        alignment=ft.alignment.Alignment(0, 0),
+                    ),
+                    ft.Container(
+                        content=self.btn_enviar,
+                        col={"xs": 2, "sm": 2, "md": 1},
+                        alignment=ft.alignment.Alignment(0, 0),
+                    ),
+                ],
+                spacing=0,
+                run_spacing=0,
+            ),
+            padding=ft.Padding.only(left=5, right=5, bottom=10, top=5),
+            bgcolor=NEGRO_YEREMISB,
+        )
+
+        # Layout principal responsivo con ResponsiveRow
         page.add(
-            self.mensajes,
-            ft.Row([self.campo, self.cargando, self.btn_enviar]),
+            ft.ResponsiveRow(
+                [
+                    ft.Container(
+                        content=ft.Column(
+                            expand=True,
+                            controls=[
+                                # Área de mensajes ocupa todo el espacio disponible
+                                ft.Container(
+                                    content=self.mensajes,
+                                    expand=True,
+                                    bgcolor=NEGRO_YEREMISB,
+                                ),
+                                barra_entrada,
+                            ],
+                        ),
+                        col=12,  # ocupa el ancho completo en todos los breakpoints
+                    )
+                ],
+                expand=True,
+            )
         )
 
 

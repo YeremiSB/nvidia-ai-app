@@ -207,6 +207,7 @@ cython_debug/
 #   could uncomment the following to ignore the entire vscode folder
 # .vscode/
 # Temporary file for partial code execution
+tmp/
 tempCodeRunnerFile.py
 
 # Ruff stuff:
@@ -222,3 +223,5 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+"bast_ai.db" 
+"payload.json" 

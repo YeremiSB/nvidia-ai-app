@@ -223,5 +223,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-"bast_ai.db" 
-"payload.json" 
+bast_ai.db
+bast_ai.db-wal
+bast_ai.db-shm
+bast_ai.db-journal
+payload.json
+error_log.txt
+api_key.txt
+flet-deploy.log
+build_web.log
+tmp/

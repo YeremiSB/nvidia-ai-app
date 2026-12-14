@@ -3,18 +3,46 @@ import json
 import os
 import base64
 import sqlite3
+import sys
 import uuid
-import requests as rq
 import asyncio
 import re
+import urllib.error
+import urllib.request
 from datetime import datetime
 
 api_key = os.environ.get("NVIDIA_API_KEY")
 
-headers = {
-    "Authorization": f"Bearer {api_key}" if api_key else "",
-    "Accept": "application/json",
-}
+ES_WEB = sys.platform == "emscripten"
+
+_ls = None
+if ES_WEB:
+    try:
+        from js import localStorage as _ls
+    except Exception:
+        _ls = None
+
+URL_NVIDIA = "https://integrate.api.nvidia.com/v1/chat/completions"
+
+
+def _ls_get(clave):
+    if _ls is None:
+        return None
+    try:
+        valor = _ls.getItem(clave)
+        return str(valor) if valor is not None else None
+    except Exception:
+        return None
+
+
+def _ls_set(clave, valor):
+    if _ls is None:
+        return
+    try:
+        _ls.setItem(clave, valor)
+    except Exception:
+        pass
+
 
 NEGRO_YEREMISB = "#0a0e0a"
 VERDE_YEREMISB_CLARO = "#43d17a"
@@ -22,11 +50,114 @@ COLOR_USUARIO_BG = "#162316"
 COLOR_IA_BG = "#111511"
 ANCHO_MAX_BURBUJA = 640
 MAX_HISTORIAL_API = 10
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bast_ai.db")
+PAGINA_MENSAJES = 30
+EXTS_IMAGEN = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+EXTS_TEXTO = {
+    ".txt", ".md", ".py", ".js", ".ts", ".json", ".csv", ".html", ".css",
+    ".java", ".c", ".cpp", ".h", ".log", ".xml", ".yml", ".yaml", ".sh",
+    ".rb", ".php", ".sql", ".kt", ".swift", ".rs", ".go", ".lua", ".pl",
+}
+_DIR_BASE = os.environ.get("FLET_APP_STORAGE_DATA") or os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(_DIR_BASE, "bast_ai.db")
+CLAVE_PATH = os.path.join(_DIR_BASE, "api_key.txt")
+
+headers = {
+    "Authorization": f"Bearer {api_key}" if api_key else "",
+    "Accept": "application/json",
+}
+
+_clave_en_uso = None
+_CACHE_B64 = {}
+
+
+def _aplicar_clave(clave):
+    headers["Authorization"] = f"Bearer {clave}" if clave else ""
+
+
+def _guardar_clave(clave):
+    global _clave_en_uso
+    _clave_en_uso = clave or ""
+    _aplicar_clave(_clave_en_uso)
+    if ES_WEB:
+        _ls_set("nvidia_key", _clave_en_uso)
+    else:
+        try:
+            with open(CLAVE_PATH, "w", encoding="utf-8") as f:
+                f.write(_clave_en_uso)
+        except Exception:
+            pass
+
+
+def _leer_clave_guardada():
+    if ES_WEB:
+        return _ls_get("nvidia_key")
+    try:
+        with open(CLAVE_PATH, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return None
+
+
+def _obtener_clave():
+    global _clave_en_uso
+    if _clave_en_uso is None:
+        _clave_en_uso = _leer_clave_guardada() or api_key or ""
+        _aplicar_clave(_clave_en_uso)
+    return _clave_en_uso
+
+
+_conn_web = None
+_conn_local = None
+_conn_local_ruta = None
+_db_sucia = False
+
+
+def _conectar():
+    global _conn_web, _conn_local, _conn_local_ruta
+    if ES_WEB:
+        if _conn_web is None:
+            _conn_web = sqlite3.connect(":memory:")
+            dump = _ls_get("bast_db_v1")
+            if dump:
+                try:
+                    _conn_web.executescript(dump)
+                except Exception:
+                    pass
+        return _conn_web
+    if _conn_local is None or _conn_local_ruta != DB_PATH:
+        if _conn_local is not None:
+            try:
+                _conn_local.close()
+            except Exception:
+                pass
+        _conn_local = sqlite3.connect(DB_PATH, check_same_thread=False)
+        _conn_local.execute("PRAGMA synchronous=NORMAL")
+        _conn_local_ruta = DB_PATH
+    return _conn_local
+
+
+def _marcar_sucia():
+    global _db_sucia
+    _db_sucia = True
+
+
+def _cerrar(conn):
+    global _db_sucia
+    if ES_WEB:
+        if _db_sucia:
+            _db_sucia = False
+            try:
+                _ls_set("bast_db_v1", "\n".join(conn.iterdump()))
+            except Exception:
+                pass
+    # Sin web: la conexion es persistente y compartida; no se cierra
+    # por operacion (eso disparaba un checkpoint WAL en cada escritura).
 
 
 def init_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = _conectar()
+    if not ES_WEB:
+        conn.execute("PRAGMA journal_mode=WAL")
     cur = conn.cursor()
     cur.execute("""
         CREATE TABLE IF NOT EXISTS chats (
@@ -46,61 +177,70 @@ def init_db():
             FOREIGN KEY (chat_id) REFERENCES chats(id)
         )
     """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_mensajes_chat ON mensajes(chat_id, id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_chats_fecha ON chats(fecha_actualizacion DESC)")
     conn.commit()
-    conn.close()
+    _cerrar(conn)
 
 
 def crear_chat(titulo="Nueva conversación"):
     chat_id = str(uuid.uuid4())
     ahora = datetime.now().isoformat()
-    conn = sqlite3.connect(DB_PATH)
+    conn = _conectar()
     cur = conn.cursor()
     cur.execute(
         "INSERT INTO chats (id, titulo, fecha_actualizacion) VALUES (?, ?, ?)",
         (chat_id, titulo, ahora),
     )
     conn.commit()
-    conn.close()
+    _marcar_sucia()
+    _cerrar(conn)
     return chat_id
 
 
 def listar_chats():
-    conn = sqlite3.connect(DB_PATH)
+    conn = _conectar()
     cur = conn.cursor()
     cur.execute(
         "SELECT id, titulo, fecha_actualizacion FROM chats ORDER BY fecha_actualizacion DESC"
     )
     filas = cur.fetchall()
-    conn.close()
+    _cerrar(conn)
     return filas
 
 
-def obtener_mensajes_chat(chat_id):
-    conn = sqlite3.connect(DB_PATH)
+def obtener_mensajes_pagina(chat_id, limite=30, antes_de=None):
+    conn = _conectar()
     cur = conn.cursor()
-    cur.execute(
-        "SELECT rol, texto, imagen_path FROM mensajes WHERE chat_id = ? ORDER BY id ASC",
-        (chat_id,),
-    )
-    filas = cur.fetchall()
-    conn.close()
+    if antes_de is None:
+        cur.execute(
+            "SELECT id, rol, texto, imagen_path FROM mensajes WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
+            (chat_id, limite),
+        )
+    else:
+        cur.execute(
+            "SELECT id, rol, texto, imagen_path FROM mensajes WHERE chat_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+            (chat_id, antes_de, limite),
+        )
+    filas = list(reversed(cur.fetchall()))
+    _cerrar(conn)
     return filas
 
 
 def obtener_historial_reciente(chat_id, limite=MAX_HISTORIAL_API):
-    conn = sqlite3.connect(DB_PATH)
+    conn = _conectar()
     cur = conn.cursor()
     cur.execute(
         "SELECT rol, texto, imagen_path FROM mensajes WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
         (chat_id, limite),
     )
     filas = cur.fetchall()
-    conn.close()
+    _cerrar(conn)
     return list(reversed(filas))
 
 
 def guardar_mensaje(chat_id, rol, texto, imagen_path=None):
-    conn = sqlite3.connect(DB_PATH)
+    conn = _conectar()
     cur = conn.cursor()
     cur.execute(
         "INSERT INTO mensajes (chat_id, rol, texto, imagen_path, fecha) VALUES (?, ?, ?, ?, ?)",
@@ -111,24 +251,27 @@ def guardar_mensaje(chat_id, rol, texto, imagen_path=None):
         (datetime.now().isoformat(), chat_id),
     )
     conn.commit()
-    conn.close()
+    _marcar_sucia()
+    _cerrar(conn)
 
 
 def eliminar_chat(chat_id):
-    conn = sqlite3.connect(DB_PATH)
+    conn = _conectar()
     cur = conn.cursor()
     cur.execute("DELETE FROM mensajes WHERE chat_id = ?", (chat_id,))
     cur.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
     conn.commit()
-    conn.close()
+    _marcar_sucia()
+    _cerrar(conn)
 
 
 def actualizar_titulo_chat(chat_id, nuevo_titulo):
-    conn = sqlite3.connect(DB_PATH)
+    conn = _conectar()
     cur = conn.cursor()
     cur.execute("UPDATE chats SET titulo = ? WHERE id = ?", (nuevo_titulo, chat_id))
     conn.commit()
-    conn.close()
+    _marcar_sucia()
+    _cerrar(conn)
 
 
 init_db()
@@ -183,12 +326,22 @@ class App:
             on_click=self.al_enviar,
             hover_color="#2d4a2d",
         )
-        self.btn_adjuntar = ft.IconButton(
-            icon=ft.Icons.IMAGE,
+        self.btn_adjuntar = ft.PopupMenuButton(
+            icon=ft.Icons.ATTACH_FILE,
             icon_color=VERDE_YEREMISB_CLARO,
-            tooltip="Adjuntar imagen",
-            on_click=self._abrir_selector_imagen,
-            hover_color="#2d4a2d",
+            tooltip="Adjuntar",
+            items=[
+                ft.PopupMenuItem(
+                    content="Imagen",
+                    icon=ft.Icons.IMAGE,
+                    on_click=self._abrir_selector_imagen,
+                ),
+                ft.PopupMenuItem(
+                    content="Archivo",
+                    icon=ft.Icons.INSERT_DRIVE_FILE,
+                    on_click=self._abrir_selector_archivo,
+                ),
+            ],
         )
         self.chip_imagen = ft.Container(
             content=ft.Row(
@@ -228,9 +381,27 @@ class App:
             on_click=self._crear_nuevo_chat,
             hover_color="#2d4a2d",
         )
+        self.url_launcher = None
 
     def _imagen_a_base64(self, imagen):
+        clave_cache = None
         try:
+            if isinstance(imagen, str) and not imagen.startswith("data:"):
+                st = os.stat(imagen)
+                clave_cache = (imagen, st.st_mtime_ns, st.st_size)
+            elif isinstance(imagen, dict) and imagen.get("path"):
+                st = os.stat(imagen["path"])
+                clave_cache = (imagen["path"], st.st_mtime_ns, st.st_size)
+            elif isinstance(imagen, dict) and imagen.get("bytes"):
+                b = imagen["bytes"]
+                clave_cache = ("mem", imagen.get("name", ""), len(b), hash(b[:8192]))
+            if clave_cache is not None and clave_cache in _CACHE_B64:
+                return _CACHE_B64[clave_cache]
+        except Exception:
+            clave_cache = None
+        try:
+            if isinstance(imagen, str) and imagen.startswith("data:"):
+                return imagen
             if isinstance(imagen, dict):
                 if imagen.get("bytes"):
                     datos = base64.b64encode(imagen["bytes"]).decode("utf-8")
@@ -252,23 +423,41 @@ class App:
                 ".png": "image/png",
                 ".webp": "image/webp",
             }.get(ext, "image/jpeg")
-            return f"data:{mime};base64,{datos}"
+            resultado = f"data:{mime};base64,{datos}"
+            if clave_cache is not None:
+                if len(_CACHE_B64) >= 16:
+                    _CACHE_B64.pop(next(iter(_CACHE_B64)))
+                _CACHE_B64[clave_cache] = resultado
+            return resultado
         except Exception as ex:
             print(f"Error convirtiendo imagen: {ex}")
             return ""
 
     async def _abrir_selector_imagen(self, e):
+        await self._elegir_adjunto(e, True)
+
+    async def _abrir_selector_archivo(self, e):
+        await self._elegir_adjunto(e, False)
+
+    async def _elegir_adjunto(self, e, es_imagen):
         if self.file_picker is None:
             self.file_picker = ft.FilePicker()
             self.page.services.append(self.file_picker)
             self.page.update()
         try:
-            archivos = await self.file_picker.pick_files(
-                dialog_title="Selecciona una imagen",
-                file_type=ft.FilePickerFileType.CUSTOM,
-                allowed_extensions=["jpg", "jpeg", "png", "webp"],
-                with_data=True,
-            )
+            if es_imagen:
+                archivos = await self.file_picker.pick_files(
+                    dialog_title="Selecciona una imagen",
+                    file_type=ft.FilePickerFileType.CUSTOM,
+                    allowed_extensions=["jpg", "jpeg", "png", "webp"],
+                    with_data=ES_WEB,
+                )
+            else:
+                archivos = await self.file_picker.pick_files(
+                    dialog_title="Selecciona un archivo",
+                    file_type=ft.FilePickerFileType.ANY,
+                    with_data=ES_WEB,
+                )
         except Exception as ex:
             self._agregar_mensaje_sistema(f"No se pudo abrir el selector: {ex}")
             return
@@ -284,7 +473,69 @@ class App:
         self.chip_imagen.visible = True
         if self.chip_row.current is not None:
             self.chip_row.current.visible = True
-        self.page.update()
+        self._actualizar_entrada()
+
+    def _ext_adjunto(self, adjunto):
+        nombre = ""
+        if isinstance(adjunto, dict):
+            nombre = adjunto.get("name") or adjunto.get("path") or ""
+        elif isinstance(adjunto, str):
+            nombre = adjunto
+        return os.path.splitext(nombre)[1].lower()
+
+    def _bytes_adjunto(self, adjunto):
+        if isinstance(adjunto, dict):
+            if adjunto.get("bytes"):
+                return adjunto["bytes"]
+            if adjunto.get("path"):
+                with open(adjunto["path"], "rb") as f:
+                    return f.read()
+        elif isinstance(adjunto, bytes):
+            return adjunto
+        elif isinstance(adjunto, str) and adjunto and not adjunto.startswith("data:"):
+            with open(adjunto, "rb") as f:
+                return f.read()
+        return b""
+
+    def _texto_adjunto(self, adjunto):
+        try:
+            return self._bytes_adjunto(adjunto).decode("utf-8", errors="replace")[:12000]
+        except Exception:
+            return ""
+
+    def _partes_adjunto_api(self, adjunto):
+        ext = self._ext_adjunto(adjunto)
+        if ext in EXTS_IMAGEN:
+            url = self._imagen_a_base64(adjunto)
+            return [{"type": "image_url", "image_url": {"url": url}}] if url else []
+        if ext in EXTS_TEXTO:
+            nombre = adjunto.get("name", "archivo") if isinstance(adjunto, dict) else "archivo"
+            return [{"type": "text", "text": f"Archivo adjunto: {nombre}\n\n{self._texto_adjunto(adjunto)}"}]
+        return []
+
+    def _partes_desde_db(self, valor):
+        if not valor or not isinstance(valor, str):
+            return []
+        if valor.startswith("texto:"):
+            try:
+                contenido = base64.b64decode(valor[6:]).decode("utf-8", errors="replace")
+                return [{"type": "text", "text": f"Archivo adjunto:\n\n{contenido}"}]
+            except Exception:
+                return []
+        if valor.startswith("data:") or self._ext_adjunto(valor) in EXTS_IMAGEN:
+            url = self._imagen_a_base64(valor)
+            return [{"type": "image_url", "image_url": {"url": url}}] if url else []
+        return []
+
+    def _valor_db_adjunto(self, adjunto):
+        if not isinstance(adjunto, dict):
+            return adjunto
+        ext = self._ext_adjunto(adjunto)
+        if ext in EXTS_IMAGEN:
+            return adjunto.get("path") or self._imagen_a_base64(adjunto)
+        if ext in EXTS_TEXTO:
+            return "texto:" + base64.b64encode(self._texto_adjunto(adjunto).encode("utf-8")).decode("utf-8")
+        return None
 
     def _quitar_imagen(self, e):
         self.imagen_seleccionada = None
@@ -312,21 +563,17 @@ class App:
                 ],
             )
         )
-        self.page.update()
+        self._actualizar_mensajes()
 
     def _imagen_src(self, imagen):
         if isinstance(imagen, dict):
+            if self._ext_adjunto(imagen) not in EXTS_IMAGEN:
+                return ""
             if imagen.get("bytes"):
-                datos = base64.b64encode(imagen["bytes"]).decode("utf-8")
-                ext = os.path.splitext(imagen.get("name", "img"))[1].lower()
-                mime = {
-                    ".jpg": "image/jpeg",
-                    ".jpeg": "image/jpeg",
-                    ".png": "image/png",
-                    ".webp": "image/webp",
-                }.get(ext, "image/jpeg")
-                return f"data:{mime};base64,{datos}"
+                return self._imagen_a_base64(imagen)
             return imagen.get("path", "")
+        if isinstance(imagen, str) and imagen.startswith("texto:"):
+            return ""
         return imagen or ""
 
     def _normalizar_latex(self, texto):
@@ -344,6 +591,47 @@ class App:
             ancho_contenido = ancho_page - 24
             return min(ANCHO_MAX_BURBUJA, max(180, ancho_contenido * 0.88))
         return ANCHO_MAX_BURBUJA
+
+    def _markdown_ia(self, texto):
+        ancho = self._ancho_burbuja()
+        estilo = ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=14)
+        return ft.Markdown(
+            self._normalizar_latex(texto),
+            width=ancho - 28,
+            selectable=True,
+            extension_set=ft.MarkdownExtensionSet.GITHUB_FLAVORED,
+            code_theme="atom-one-dark",
+            soft_line_break=True,
+            latex_scale_factor=1.0,
+            latex_style=estilo,
+            md_style_sheet=ft.MarkdownStyleSheet(
+                p_text_style=estilo,
+                h1_text_style=ft.TextStyle(color=VERDE_YEREMISB_CLARO, font_family="Space Grotesk", size=20, weight=ft.FontWeight.BOLD),
+                h2_text_style=ft.TextStyle(color=VERDE_YEREMISB_CLARO, font_family="Space Grotesk", size=17, weight=ft.FontWeight.BOLD),
+                h3_text_style=ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=15, weight=ft.FontWeight.BOLD),
+                strong_text_style=ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=14, weight=ft.FontWeight.BOLD),
+                em_text_style=ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=14, italic=True),
+                list_bullet_text_style=estilo,
+            ),
+        )
+
+    def _burbuja_ia_vacia(self):
+        md = self._markdown_ia("")
+        fila = ft.Row(
+            alignment=ft.MainAxisAlignment.START,
+            controls=[
+                ft.Container(
+                    content=ft.Column(controls=[md], spacing=8),
+                    bgcolor=COLOR_IA_BG,
+                    padding=14,
+                    border_radius=ft.border_radius.BorderRadius(14, 14, 4, 14),
+                    max_width=self._ancho_burbuja(),
+                )
+            ],
+        )
+        self.mensajes.controls.append(fila)
+        self._actualizar_mensajes()
+        return fila, md
 
     def _burbuja(self, rol, texto, imagen_path=None):
         es_usuario = rol == "usuario"
@@ -371,29 +659,7 @@ class App:
                     )
                 )
             else:
-                ancho = self._ancho_burbuja()
-                estilo = ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=14)
-                contenido.append(
-                    ft.Markdown(
-                        self._normalizar_latex(texto),
-                        width=ancho - 28,
-                        selectable=True,
-                        extension_set=ft.MarkdownExtensionSet.GITHUB_FLAVORED,
-                        code_theme="atom-one-dark",
-                        soft_line_break=True,
-                        latex_scale_factor=1.0,
-                        latex_style=estilo,
-                        md_style_sheet=ft.MarkdownStyleSheet(
-                            p_text_style=estilo,
-                            h1_text_style=ft.TextStyle(color=VERDE_YEREMISB_CLARO, font_family="Space Grotesk", size=20, weight=ft.FontWeight.BOLD),
-                            h2_text_style=ft.TextStyle(color=VERDE_YEREMISB_CLARO, font_family="Space Grotesk", size=17, weight=ft.FontWeight.BOLD),
-                            h3_text_style=ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=15, weight=ft.FontWeight.BOLD),
-                            strong_text_style=ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=14, weight=ft.FontWeight.BOLD),
-                            em_text_style=ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=14, italic=True),
-                            list_bullet_text_style=estilo,
-                        ),
-                    )
-                )
+                contenido.append(self._markdown_ia(texto))
         return ft.Row(
             alignment=ft.MainAxisAlignment.END if es_usuario else ft.MainAxisAlignment.START,
             controls=[
@@ -411,31 +677,96 @@ class App:
             ],
         )
 
+    def _actualizar_mensajes(self):
+        try:
+            self.mensajes.update()
+        except Exception:
+            self.page.update()
+
+    def _actualizar_entrada(self):
+        for ctrl in (self.campo, self.btn_enviar, self.btn_adjuntar, self.cargando, self.chip_imagen, self.texto_chip):
+            try:
+                ctrl.update()
+            except Exception:
+                pass
+        if getattr(self, "chip_row", None) is not None and getattr(self.chip_row, "current", None) is not None:
+            try:
+                self.chip_row.current.update()
+            except Exception:
+                pass
+
     def _agregar_mensaje(self, rol, texto, imagen_path=None, guardar_db=True):
         self.mensajes.controls.append(self._burbuja(rol, texto, imagen_path))
-        self.page.update()
+        self._actualizar_mensajes()
         if guardar_db and self.chat_activo:
-            path_para_db = imagen_path.get("path") if isinstance(imagen_path, dict) else imagen_path
+            path_para_db = self._valor_db_adjunto(imagen_path)
             guardar_mensaje(self.chat_activo, rol, texto, path_para_db)
 
     async def animar(self):
         try:
-            while self.esperando:
+            if not self.cargando.visible:
                 self.cargando.visible = True
-                self.cargando.value = None
-                self.page.update()
-                await asyncio.sleep(0.1)
+                self.cargando.update()
+            while self.esperando:
+                await asyncio.sleep(0.5)
         except asyncio.CancelledError:
             self.cargando.visible = False
-            self.page.update()
+            self.cargando.update()
 
     def _cargar_chat_en_ui(self, chat_id):
         self.chat_activo = chat_id
         self.mensajes.controls.clear()
-        filas = obtener_mensajes_chat(chat_id)
-        for rol, texto, imagen_path in filas:
+        self._fila_anteriores = None
+        filas = obtener_mensajes_pagina(chat_id, PAGINA_MENSAJES + 1)
+        hay_mas = len(filas) > PAGINA_MENSAJES
+        if hay_mas:
+            filas = filas[-PAGINA_MENSAJES:]
+        self._id_mas_antiguo = filas[0][0] if filas else None
+        if hay_mas:
+            self._agregar_fila_anteriores()
+        for _id, rol, texto, imagen_path in filas:
             self.mensajes.controls.append(self._burbuja(rol, texto, imagen_path))
         self.page.update()
+
+    def _agregar_fila_anteriores(self):
+        self._fila_anteriores = ft.Row(
+            alignment=ft.MainAxisAlignment.CENTER,
+            controls=[
+                ft.TextButton(
+                    "Mostrar mensajes anteriores",
+                    icon=ft.Icons.ARROW_UPWARD,
+                    on_click=self._mostrar_anteriores,
+                    style=ft.ButtonStyle(color=VERDE_YEREMISB_CLARO),
+                )
+            ],
+        )
+        self.mensajes.controls.insert(0, self._fila_anteriores)
+
+    def _mostrar_anteriores(self, e):
+        if not self.chat_activo or getattr(self, "_id_mas_antiguo", None) is None:
+            return
+        filas = obtener_mensajes_pagina(self.chat_activo, PAGINA_MENSAJES + 1, antes_de=self._id_mas_antiguo)
+        if not filas:
+            if self._fila_anteriores is not None and self._fila_anteriores in self.mensajes.controls:
+                self.mensajes.controls.remove(self._fila_anteriores)
+            self._actualizar_mensajes()
+            return
+        hay_mas = len(filas) > PAGINA_MENSAJES
+        if hay_mas:
+            filas = filas[-PAGINA_MENSAJES:]
+        self._id_mas_antiguo = filas[0][0]
+        if self._fila_anteriores is not None and self._fila_anteriores in self.mensajes.controls:
+            self.mensajes.controls.remove(self._fila_anteriores)
+        nuevas = [self._burbuja(rol, texto, imagen_path) for _id, rol, texto, imagen_path in filas]
+        for i, fila in enumerate(nuevas):
+            self.mensajes.controls.insert(i, fila)
+        if hay_mas:
+            self._agregar_fila_anteriores()
+        self._actualizar_mensajes()
+        try:
+            self.mensajes.scroll_to(index=len(nuevas), duration=0)
+        except Exception:
+            pass
 
     def _cerrar_sidebar(self):
         if self.sidebar_visible:
@@ -512,8 +843,16 @@ class App:
             label="Nuevo título",
             autofocus=True,
             bgcolor="#121212",
-            border_color=VERDE_YEREMISB_CLARO,
-            focused_border_color=VERDE_YEREMISB_CLARO,
+            border={
+                ft.ControlState.DEFAULT: ft.OutlineInputBorder(
+                    side=ft.BorderSide(1, VERDE_YEREMISB_CLARO),
+                    border_radius=10,
+                ),
+                ft.ControlState.FOCUSED: ft.OutlineInputBorder(
+                    side=ft.BorderSide(1, VERDE_YEREMISB_CLARO),
+                    border_radius=10,
+                ),
+            },
             color="#ffffff",
             expand=True,
         )
@@ -601,14 +940,141 @@ class App:
                 on_click=lambda e, cid=chat_id, t=titulo: self._seleccionar_chat(e, cid, t),
                 ink=True,
             )
-            self.lista_chats.controls.append(fila_chat)
-        self.page.update()
+        self.lista_chats.controls.append(fila_chat)
+        try:
+            self.lista_chats.update()
+        except Exception:
+            self.page.update()
+
+    @staticmethod
+    def _delta_desde_linea_sse(linea):
+        if not linea.startswith("data:"):
+            return ""
+        payload = linea[5:].strip()
+        if payload == "[DONE]":
+            return None
+        try:
+            trozo = json.loads(payload)
+            return trozo["choices"][0].get("delta", {}).get("content") or ""
+        except Exception:
+            return ""
+
+    def _producir_stream(self, peticion, loop, cola):
+        def emitir(valor):
+            loop.call_soon_threadsafe(cola.put_nowait, valor)
+
+        try:
+            datos = json.dumps({**peticion, "stream": True}).encode("utf-8")
+            req = urllib.request.Request(
+                URL_NVIDIA,
+                data=datos,
+                headers={**headers, "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                for linea in resp:
+                    delta = self._delta_desde_linea_sse(linea.decode("utf-8", errors="replace").strip())
+                    if delta is None:
+                        break
+                    if delta:
+                        emitir(delta)
+        except urllib.error.HTTPError as ex:
+            detalle = ex.read().decode("utf-8", errors="replace")[:200]
+            emitir(Exception(f"HTTP {ex.code}: {detalle}"))
+        except Exception as ex:
+            emitir(ex)
+        finally:
+            emitir(None)
+
+    async def _stream_no_web(self, peticion):
+        cola = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        tarea = asyncio.create_task(asyncio.to_thread(self._producir_stream, peticion, loop, cola))
+        try:
+            while True:
+                delta = await cola.get()
+                if delta is None:
+                    break
+                if isinstance(delta, Exception):
+                    raise delta
+                yield delta
+        finally:
+            if not tarea.done():
+                tarea.cancel()
+
+    async def _stream_web(self, peticion):
+        from pyodide.http import pyfetch
+
+        resp = await pyfetch(
+            URL_NVIDIA,
+            method="POST",
+            headers=headers,
+            body=json.dumps({**peticion, "stream": True}),
+        )
+        if resp.status >= 400:
+            cuerpo = await resp.bytes()
+            raise Exception(f"HTTP {resp.status}: {cuerpo.decode('utf-8', errors='replace')[:200]}")
+        from js import TextDecoder
+
+        reader = resp.body.getReader()
+        decoder = TextDecoder.new()
+        acumulado = ""
+        while True:
+            chunk = await reader.read()
+            if chunk.done:
+                break
+            acumulado += decoder.decode(chunk.value, {"stream": True})
+            while "\n" in acumulado:
+                linea, acumulado = acumulado.split("\n", 1)
+                delta = self._delta_desde_linea_sse(linea.strip())
+                if delta is None:
+                    return
+                if delta:
+                    yield delta
+        if acumulado.strip():
+            delta = self._delta_desde_linea_sse(acumulado.strip())
+            if delta:
+                yield delta
+
+    async def _responder_streaming(self, generador):
+        fila_vacia, md_ia = self._burbuja_ia_vacia()
+        loop = asyncio.get_running_loop()
+        acumulado = ""
+        ultimo_update = 0.0
+        try:
+            async for delta in generador:
+                acumulado += delta
+                ahora = loop.time()
+                if ahora - ultimo_update >= 0.15:
+                    md_ia.value = self._normalizar_latex(acumulado)
+                    md_ia.update()
+                    ultimo_update = ahora
+        except asyncio.CancelledError:
+            if fila_vacia in self.mensajes.controls:
+                self.mensajes.controls.remove(fila_vacia)
+            self._actualizar_mensajes()
+            raise
+        except Exception:
+            if not acumulado:
+                if fila_vacia in self.mensajes.controls:
+                    self.mensajes.controls.remove(fila_vacia)
+                self._actualizar_mensajes()
+                raise
+            md_ia.value = self._normalizar_latex(acumulado)
+            md_ia.update()
+            if self.chat_activo:
+                guardar_mensaje(self.chat_activo, "ia", acumulado)
+            return
+        md_ia.value = self._normalizar_latex(acumulado)
+        md_ia.update()
+        if self.chat_activo:
+            guardar_mensaje(self.chat_activo, "ia", acumulado)
 
     async def al_enviar(self, e):
-        if not api_key:
+        if not _obtener_clave():
             self._agregar_mensaje_sistema(
-                "Falta NVIDIA_API_KEY. Configura la variable de entorno y reinicia.",
-                color="#ff6b6b",
+                "Sin clave NVIDIA: toca el engranaje de arriba (Configuración), pega tu clave y recién ahí manda tu mensaje.",
+                color="#ffb84d",
             )
             return
         if not self.chat_activo:
@@ -616,22 +1082,30 @@ class App:
         prompt = self.campo.value or ""
         if not prompt and not self.imagen_seleccionada:
             return
+        if self.imagen_seleccionada and isinstance(self.imagen_seleccionada, dict):
+            ext_adj = self._ext_adjunto(self.imagen_seleccionada)
+            if ext_adj not in EXTS_IMAGEN and ext_adj not in EXTS_TEXTO:
+                self._agregar_mensaje_sistema(
+                    "Ese formato no lo puedo leer. Manda una imagen o un archivo de texto/código.",
+                    color="#ff6b6b",
+                )
+                return
 
         ruta_imagen = self.imagen_seleccionada
-        path_para_db = ruta_imagen.get("path") if isinstance(ruta_imagen, dict) else ruta_imagen
+        path_para_db = self._valor_db_adjunto(ruta_imagen)
         self._agregar_mensaje("usuario", prompt, ruta_imagen)
         self.campo.value = ""
         self.imagen_seleccionada = None
         if self.chip_row.current is not None:
             self.chip_row.current.visible = False
-        self.page.update()
+        self._actualizar_entrada()
 
         self.esperando = True
         self.campo.disabled = True
         self.btn_enviar.disabled = True
         self.btn_adjuntar.disabled = True
         self.cargando.visible = True
-        self.page.update()
+        self._actualizar_entrada()
         self.anim_task = asyncio.create_task(self.animar())
 
         rol_api = {"usuario": "user", "ia": "assistant"}
@@ -639,17 +1113,15 @@ class App:
         contenido_api = []
         contenido_api.append({
             "role": "system",
-            "content": "Responde en español con formato Markdown. Para fórmulas matemáticas usa LaTeX: $...$ en línea y $$...$$ en bloque. Si te envían una imagen, describe lo que ves.",
+            "content": "Responde en español con formato Markdown. Para fórmulas matemáticas usa LaTeX: $...$ en línea y $$...$$ en bloque. Si te envían una imagen, descríbela; si te envían un archivo de texto o código, úsalo como contexto para responder.",
         })
         for rol, texto, imagen_path in historial_db:
             rol_map = rol_api.get(rol, rol)
-            if imagen_path:
+            partes = self._partes_desde_db(imagen_path)
+            if partes:
                 contenido_api.append({
                     "role": rol_map,
-                    "content": [
-                        {"type": "text", "text": texto or ""},
-                        {"type": "image_url", "image_url": {"url": self._imagen_a_base64(imagen_path)}},
-                    ],
+                    "content": [{"type": "text", "text": texto or ""}] + partes,
                 })
             else:
                 contenido_api.append({
@@ -661,10 +1133,7 @@ class App:
         if prompt:
             contenido_nuevo.append({"type": "text", "text": prompt})
         if ruta_imagen:
-            contenido_nuevo.append({
-                "type": "image_url",
-                "image_url": {"url": self._imagen_a_base64(ruta_imagen)},
-            })
+            contenido_nuevo.extend(self._partes_adjunto_api(ruta_imagen))
         contenido_api.append({"role": "user", "content": contenido_nuevo})
 
         peticion = {
@@ -674,26 +1143,29 @@ class App:
         }
 
         try:
-            resp = await asyncio.to_thread(rq.post,
-                "https://integrate.api.nvidia.com/v1/chat/completions",
-                json=peticion,
-                headers=headers,
-                timeout=120
-            )
-            resp.raise_for_status()
-            data = resp.json()["choices"][0]["message"]["content"]
-            self._agregar_mensaje("ia", data, guardar_db=True)
-
-        except rq.RequestException as ex:
-            detalle = ""
-            if hasattr(ex, 'response') and ex.response is not None:
+            if ES_WEB:
                 try:
-                    detalle = f" - {ex.response.text[:200]}"
+                    await self._responder_streaming(self._stream_web(peticion))
                 except Exception:
-                    pass
-            self._agregar_mensaje_sistema(f"Error de conexión: {ex}{detalle}", color="#ff6b6b")
+                    from pyodide.http import pyfetch
+                    resp = await pyfetch(
+                        URL_NVIDIA,
+                        method="POST",
+                        headers=headers,
+                        body=json.dumps(peticion),
+                    )
+                    cuerpo = await resp.bytes()
+                    if resp.status >= 400:
+                        raise Exception(f"HTTP {resp.status}: {cuerpo.decode('utf-8', errors='replace')[:200]}")
+                    data = json.loads(cuerpo.decode("utf-8"))["choices"][0]["message"]["content"]
+                    self._agregar_mensaje("ia", data, guardar_db=True)
+            else:
+                await self._responder_streaming(self._stream_no_web(peticion))
+
         except (KeyError, IndexError, json.JSONDecodeError) as ex:
             self._agregar_mensaje_sistema(f"Error procesando respuesta: {ex}", color="#ff6b6b")
+        except Exception as ex:
+            self._agregar_mensaje_sistema(f"Error de conexión: {ex}", color="#ff6b6b")
         finally:
             self.esperando = False
             self.cargando.visible = False
@@ -701,11 +1173,138 @@ class App:
             self.btn_enviar.disabled = False
             self.btn_adjuntar.disabled = False
             if self.anim_task:
+                self.anim_task.cancel()
                 try:
                     await self.anim_task
                 except asyncio.CancelledError:
                     pass
+            self._actualizar_entrada()
+
+    def _abrir_config(self, e):
+        campo_clave = ft.TextField(
+            value=_obtener_clave(),
+            hint_text="nvapi-...",
+            password=True,
+            can_reveal_password=True,
+            autofocus=True,
+            bgcolor="#121212",
+            border={
+                ft.ControlState.DEFAULT: ft.OutlineInputBorder(
+                    side=ft.BorderSide(1, VERDE_YEREMISB_CLARO),
+                    border_radius=10,
+                ),
+                ft.ControlState.FOCUSED: ft.OutlineInputBorder(
+                    side=ft.BorderSide(1, VERDE_YEREMISB_CLARO),
+                    border_radius=10,
+                ),
+            },
+            color="#ffffff",
+            expand=True,
+        )
+
+        def guardar(ev):
+            global _clave_en_uso
+            clave = (campo_clave.value or "").strip()
+            _guardar_clave(clave)
+            if not clave:
+                _clave_en_uso = None
+                _obtener_clave()
+            self.page.pop_dialog()
+            self._agregar_mensaje_sistema(
+                "Clave NVIDIA guardada en este dispositivo." if clave else "Clave borrada; se usará NVIDIA_API_KEY si está configurada."
+            )
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            bgcolor=NEGRO_YEREMISB,
+            title=ft.Text(
+                "Configuración",
+                weight=ft.FontWeight.BOLD,
+                color=VERDE_YEREMISB_CLARO,
+                font_family="Space Grotesk",
+            ),
+            content=ft.Column(
+                [
+                    ft.Text(
+                        "Tu clave de NVIDIA. Se guarda solo en este dispositivo y nunca se comparte.",
+                        size=13,
+                        color="#e0e0e0",
+                        font_family="Space Grotesk",
+                    ),
+                    campo_clave,
+                    ft.TextButton(
+                        "¿Cómo saco mi clave?",
+                        icon=ft.Icons.HELP_OUTLINE,
+                        on_click=self._mostrar_ayuda_clave,
+                        style=ft.ButtonStyle(color=VERDE_YEREMISB_CLARO),
+                    ),
+                ],
+                tight=True,
+                spacing=10,
+            ),
+            actions=[
+                ft.TextButton(
+                    "Cancelar",
+                    on_click=lambda ev: self.page.pop_dialog(),
+                    style=ft.ButtonStyle(color="#888888"),
+                ),
+                ft.TextButton(
+                    "Guardar",
+                    on_click=guardar,
+                    style=ft.ButtonStyle(color=VERDE_YEREMISB_CLARO),
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dialog)
+
+    def _mostrar_ayuda_clave(self, e):
+        dialog = ft.AlertDialog(
+            modal=True,
+            bgcolor=NEGRO_YEREMISB,
+            title=ft.Text(
+                "Obtener tu clave NVIDIA",
+                weight=ft.FontWeight.BOLD,
+                color=VERDE_YEREMISB_CLARO,
+                font_family="Space Grotesk",
+            ),
+            content=ft.Text(
+                "1. Entra a build.nvidia.com e inicia sesión o crea una cuenta gratis.\n\n"
+                "2. Abre tu perfil (arriba a la derecha) y entra a \"API Keys\".\n\n"
+                "3. Pulsa \"Generate API Key\", ponle un nombre y confírmalo.\n\n"
+                "4. Copia la clave generada (empieza con nvapi-) y pégala en Configuración.\n\n"
+                "No la compartas con nadie: es tu clave personal y consume tu cuota.",
+                size=13,
+                color="#e0e0e0",
+                font_family="Space Grotesk",
+                selectable=True,
+            ),
+            actions=[
+                ft.TextButton(
+                    "Ir a build.nvidia.com",
+                    icon=ft.Icons.OPEN_IN_NEW,
+                    on_click=self._abrir_build_nvidia,
+                    style=ft.ButtonStyle(color=VERDE_YEREMISB_CLARO),
+                ),
+                ft.TextButton(
+                    "Cerrar",
+                    on_click=lambda ev: self.page.pop_dialog(),
+                    style=ft.ButtonStyle(color="#888888"),
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dialog)
+
+    async def _abrir_build_nvidia(self, e):
+        if self.url_launcher is None:
+            self.url_launcher = ft.UrlLauncher()
+            self.page.services.append(self.url_launcher)
             self.page.update()
+        try:
+            await self.url_launcher.launch_url("https://build.nvidia.com/")
+        except Exception as ex:
+            self._agregar_mensaje_sistema(f"No se pudo abrir el navegador: {ex}", color="#ff6b6b")
 
     def _toggle_sidebar(self, e):
         self.sidebar_visible = not self.sidebar_visible
@@ -762,10 +1361,15 @@ class App:
         page.title = "BAST AI - Asistente de IA"
         page.bgcolor = NEGRO_YEREMISB
         page.padding = 0
-        page.fonts = {
-            "Space Grotesk": "https://fonts.gstatic.com/s/spacegrotesk/v22/V8mQoQDjQSkFtoMM3T6r8E7mF71Q-gOoraIAEj7oUUsj.ttf"
-        }
+        if ES_WEB:
+            fuente_sg = "fonts/SpaceGrotesk.ttf"
+        else:
+            ruta_local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "fonts", "SpaceGrotesk.ttf")
+            fuente_sg = ruta_local if os.path.exists(ruta_local) else "https://fonts.gstatic.com/s/spacegrotesk/v22/V8mQoQDjQSkFtoMM3T6r8E7mF71Q-gOoraIAEj7oUUsj.ttf"
+        page.fonts = {"Space Grotesk": fuente_sg}
         page.theme = ft.Theme(font_family="Space Grotesk")
+
+        _obtener_clave()
 
         page.appbar = ft.AppBar(
             leading=ft.IconButton(
@@ -785,6 +1389,14 @@ class App:
             center_title=False,
             bgcolor=NEGRO_YEREMISB,
             elevation=0,
+            actions=[
+                ft.IconButton(
+                    icon=ft.Icons.SETTINGS,
+                    icon_color=VERDE_YEREMISB_CLARO,
+                    tooltip="Configuración",
+                    on_click=self._abrir_config,
+                ),
+            ],
         )
 
         barra_entrada = ft.Container(

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nvidia-ai-app"
+version = "1.0.0"
+description = "BAST AI - asistente de IA con visión, Markdown y LaTeX, SQLite local por dispositivo"
+requires-python = ">=3.10"
+dependencies = [
+    "flet==1.1.4",
+]
+
+[tool.flet]
+org = "yeremisb"
+product = "BAST AI"
+company = "YeremiSB"
+
+[tool.flet.web]
+renderer = "skwasm"

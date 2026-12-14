@@ -524,9 +524,18 @@ class App:
         if not valor or not isinstance(valor, str):
             return []
         if valor.startswith("texto:"):
+            resto = valor[6:]
+            nombre = "Archivo adjunto"
+            if "|" in resto:
+                nombre_b64, resto = resto.split("|", 1)
+                try:
+                    nombre = base64.b64decode(nombre_b64).decode("utf-8", errors="replace") or nombre
+                except Exception:
+                    pass
             try:
-                contenido = base64.b64decode(valor[6:]).decode("utf-8", errors="replace")
-                return [{"type": "text", "text": f"Archivo adjunto:\n\n{contenido}"}]
+                contenido = base64.b64decode(resto).decode("utf-8", errors="replace")
+                titulo = f"Archivo adjunto ({nombre})" if nombre != "Archivo adjunto" else "Archivo adjunto"
+                return [{"type": "text", "text": f"{titulo}:\n\n{contenido}"}]
             except Exception:
                 return []
         if valor.startswith("data:") or self._ext_adjunto(valor) in EXTS_IMAGEN:
@@ -541,7 +550,13 @@ class App:
         if ext in EXTS_IMAGEN:
             return adjunto.get("path") or self._imagen_a_base64(adjunto)
         if ext in EXTS_TEXTO:
-            return "texto:" + base64.b64encode(self._texto_adjunto(adjunto).encode("utf-8")).decode("utf-8")
+            nombre = adjunto.get("name") or "Archivo adjunto"
+            return (
+                "texto:"
+                + base64.b64encode(nombre.encode("utf-8")).decode("utf-8")
+                + "|"
+                + base64.b64encode(self._texto_adjunto(adjunto).encode("utf-8")).decode("utf-8")
+            )
         return None
 
     def _quitar_imagen(self, e):
@@ -582,6 +597,28 @@ class App:
         if isinstance(imagen, str) and imagen.startswith("texto:"):
             return ""
         return imagen or ""
+
+    def _etiqueta_adjunto(self, imagen):
+        if isinstance(imagen, dict):
+            if imagen.get("name"):
+                return imagen["name"]
+            ruta = imagen.get("path") or ""
+            return os.path.basename(ruta) if ruta else "Archivo adjunto"
+        if isinstance(imagen, str):
+            if imagen.startswith("texto:"):
+                resto = imagen[6:]
+                if "|" in resto:
+                    try:
+                        nombre = base64.b64decode(resto.split("|", 1)[0]).decode("utf-8", errors="replace")
+                        if nombre:
+                            return nombre
+                    except Exception:
+                        pass
+                return "Archivo adjunto"
+            if imagen.startswith("data:"):
+                return "Imagen adjunta"
+            return os.path.basename(imagen) or "Archivo adjunto"
+        return "Archivo adjunto"
 
     def _normalizar_latex(self, texto):
         texto = re.sub(r"\\\[(.*?)\\\]", r"$$\1$$", texto, flags=re.DOTALL)
@@ -667,6 +704,21 @@ class App:
                 )
             else:
                 contenido.append(self._markdown_ia(texto))
+        if es_usuario and not texto and imagen_path and not src:
+            contenido.append(
+                ft.Row(
+                    spacing=8,
+                    controls=[
+                        ft.Icon(ft.Icons.ATTACH_FILE, color=VERDE_YEREMISB_CLARO, size=18),
+                        ft.Text(
+                            self._etiqueta_adjunto(imagen_path),
+                            color="#ffffff",
+                            font_family="Space Grotesk",
+                            size=13,
+                        ),
+                    ],
+                )
+            )
         return ft.Row(
             alignment=ft.MainAxisAlignment.END if es_usuario else ft.MainAxisAlignment.START,
             controls=[

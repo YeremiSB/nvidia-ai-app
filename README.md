@@ -37,19 +37,21 @@ bloquea la petición ("Failed to fetch"). El worker reenvía el POST tal
 cual (streaming incluido) y solo acepta los orígenes de la app.
 Para actualizarlo: `cd proxy; npx wrangler deploy`.
 
-## Publicar como servicio en bast.yeremisb.com
+## Publicar como servicio en ai.yeremisb.com
 
-El build web se publica en el repo `YeremiSB/bast.yeremisb.com` (GitHub Pages):
+El build web se publica en el repo `YeremiSB/bast.yeremisb.com` (GitHub Pages)
+sirviendo el dominio `ai.yeremisb.com` (`ia.yeremisb.com` redirige ahí):
 
 ```powershell
 .\deploy.ps1
 ```
 
 La primera vez: crear ese repo (`gh repo create YeremiSB/bast.yeremisb.com --public`)
-y agregar en el registrador de `yeremisb.com` el registro DNS
-`CNAME bast -> YeremiSB.github.io`. El script compila con skwasm, copia
+y agregar en el DNS de `yeremisb.com` los registros
+`CNAME ai -> YeremiSB.github.io` e `ia -> YeremiSB.github.io`
+(con el proxy de Cloudflare **apagado** en esos dos registros). El script compila con skwasm, copia
 `build/web` al repo clonado al lado (`..\bast.yeremisb.com`), pone el archivo
-`CNAME` y hace push. La BD y la clave nunca van al build (ver
+`CNAME` (`ai.yeremisb.com`) y hace push. La BD y la clave nunca van al build (ver
 `tool.flet.app.exclude` en `pyproject.toml`).
 
 ## Archivos privados (nunca al repo)

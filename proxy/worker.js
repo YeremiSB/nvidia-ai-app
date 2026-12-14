@@ -1,11 +1,12 @@
 // Proxy CORS para la API de NVIDIA desde el navegador.
 // La API solo manda Access-Control-Allow-Origin para build.nvidia.com,
-// asi que bast.yeremisb.com (Flet WASM) no puede llamarla directo.
+// asi que ai.yeremisb.com (Flet WASM) no puede llamarla directo.
 // Este worker reenvia el POST tal cual (streaming SSE incluido) y agrega
 // los headers CORS para nuestros origenes. La clave viaja en Authorization
 // como header normal; el worker no la guarda ni la registra.
 const ORIGENES = [
-  "https://bast.yeremisb.com",
+  "https://ai.yeremisb.com",
+  "https://ia.yeremisb.com",
   "http://127.0.0.1:8001",
   "http://localhost:8001",
   "http://127.0.0.1:8000",

@@ -24,6 +24,7 @@ git -C $dest add -A
 git -C $dest commit -m "Deploy BAST AI web" --allow-empty
 if ($LASTEXITCODE -ne 0) { throw "git commit fallo" }
 git -C $dest -c credential.helper="!gh auth git-credential" push origin main
+# (el credential.helper de gh evita que git se quede esperando la ventana de credenciales)
 if ($LASTEXITCODE -ne 0) { throw "git push fallo (exit $LASTEXITCODE)" }
 
 Write-Host "Publicado. Revisa https://bast.yeremisb.com (tarda 1-2 min en desplegar)" -ForegroundColor Green

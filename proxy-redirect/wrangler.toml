@@ -1,0 +1,4 @@
+name = "ia-redirect"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+routes = [{ pattern = "ia.yeremisb.com/*", zone_name = "yeremisb.com" }]

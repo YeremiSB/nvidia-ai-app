@@ -48,8 +48,9 @@ sirviendo el dominio `ai.yeremisb.com` (`ia.yeremisb.com` redirige ahí):
 
 La primera vez: crear ese repo (`gh repo create YeremiSB/bast.yeremisb.com --public`)
 y agregar en el DNS de `yeremisb.com` los registros
-`CNAME ai -> YeremiSB.github.io` e `ia -> YeremiSB.github.io`
-(con el proxy de Cloudflare **apagado** en esos dos registros). El script compila con skwasm, copia
+`CNAME ai -> YeremiSB.github.io` (proxy de Cloudflare **apagado**, para el certificado de Pages)
+e `ia -> yeremisb.github.io` (proxy **encendido**: ahí manda el worker de `proxy-redirect/`, que redirige a `ai`).
+El script compila con skwasm, copia
 `build/web` al repo clonado al lado (`..\bast.yeremisb.com`), pone el archivo
 `CNAME` (`ai.yeremisb.com`) y hace push. La BD y la clave nunca van al build (ver
 `tool.flet.app.exclude` en `pyproject.toml`).

@@ -6,6 +6,7 @@ import sqlite3
 import uuid
 import requests as rq
 import asyncio
+import re
 from datetime import datetime
 
 api_key = os.environ.get("NVIDIA_API_KEY")
@@ -142,8 +143,7 @@ class App:
         self.file_picker = None
 
         self.campo = ft.TextField(
-            label="Escribe tu mensaje...",
-            hint_text="Escribe tu mensaje...",
+            hint_text="Escribe un mensaje...",
             expand=True,
             bgcolor="#121212",
             filled=True,
@@ -159,7 +159,6 @@ class App:
             },
             focused_bgcolor="#1a1a1a",
             color="#ffffff",
-            label_style=ft.TextStyle(color=VERDE_YEREMISB_CLARO),
             hint_style=ft.TextStyle(color="#888888"),
             cursor_color=VERDE_YEREMISB_CLARO,
             on_submit=self.al_enviar,
@@ -215,7 +214,7 @@ class App:
         self.chip_row = ft.Ref[ft.Row]()
         self.texto_chip = self.chip_imagen.content.controls[1]
 
-        self.sidebar_visible = True
+        self.sidebar_visible = False
 
         self.lista_chats = ft.ListView(
             expand=True,
@@ -330,6 +329,22 @@ class App:
             return imagen.get("path", "")
         return imagen or ""
 
+    def _normalizar_latex(self, texto):
+        texto = re.sub(r"\\\[(.*?)\\\]", r"$$\1$$", texto, flags=re.DOTALL)
+        texto = re.sub(r"\\\((.*?)\\\)", r"$\1$", texto, flags=re.DOTALL)
+        return texto
+
+    def _ancho_burbuja(self):
+        ancho_page = 0
+        try:
+            ancho_page = self.page.width or 0
+        except Exception:
+            ancho_page = 0
+        if ancho_page and ancho_page > 0:
+            ancho_contenido = ancho_page - 24
+            return min(ANCHO_MAX_BURBUJA, max(180, ancho_contenido * 0.88))
+        return ANCHO_MAX_BURBUJA
+
     def _burbuja(self, rol, texto, imagen_path=None):
         es_usuario = rol == "usuario"
         contenido = []
@@ -356,12 +371,27 @@ class App:
                     )
                 )
             else:
+                ancho = self._ancho_burbuja()
+                estilo = ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=14)
                 contenido.append(
                     ft.Markdown(
-                        texto,
+                        self._normalizar_latex(texto),
+                        width=ancho - 28,
                         selectable=True,
-                        extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
+                        extension_set=ft.MarkdownExtensionSet.GITHUB_FLAVORED,
                         code_theme="atom-one-dark",
+                        soft_line_break=True,
+                        latex_scale_factor=1.0,
+                        latex_style=estilo,
+                        md_style_sheet=ft.MarkdownStyleSheet(
+                            p_text_style=estilo,
+                            h1_text_style=ft.TextStyle(color=VERDE_YEREMISB_CLARO, font_family="Space Grotesk", size=20, weight=ft.FontWeight.BOLD),
+                            h2_text_style=ft.TextStyle(color=VERDE_YEREMISB_CLARO, font_family="Space Grotesk", size=17, weight=ft.FontWeight.BOLD),
+                            h3_text_style=ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=15, weight=ft.FontWeight.BOLD),
+                            strong_text_style=ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=14, weight=ft.FontWeight.BOLD),
+                            em_text_style=ft.TextStyle(color="#ffffff", font_family="Space Grotesk", size=14, italic=True),
+                            list_bullet_text_style=estilo,
+                        ),
                     )
                 )
         return ft.Row(
@@ -376,7 +406,7 @@ class App:
                         14 if es_usuario else 4,
                         4 if es_usuario else 14,
                     ),
-                    max_width=ANCHO_MAX_BURBUJA,
+                    max_width=self._ancho_burbuja(),
                 )
             ],
         )
@@ -407,12 +437,21 @@ class App:
             self.mensajes.controls.append(self._burbuja(rol, texto, imagen_path))
         self.page.update()
 
+    def _cerrar_sidebar(self):
+        if self.sidebar_visible:
+            self.sidebar_visible = False
+            if getattr(self, "sidebar_container", None) is not None:
+                self.sidebar_container.visible = False
+            if getattr(self, "sidebar_scrim", None) is not None:
+                self.sidebar_scrim.visible = False
+
     def _seleccionar_chat(self, e, chat_id, titulo):
         self._cargar_chat_en_ui(chat_id)
         self.chip_imagen.visible = False
         if self.chip_row.current is not None:
             self.chip_row.current.visible = False
         self._refrescar_lista_chats()
+        self._cerrar_sidebar()
         self.page.update()
 
     def _crear_nuevo_chat(self, e):
@@ -422,6 +461,7 @@ class App:
         self.chip_imagen.visible = False
         if self.chip_row.current is not None:
             self.chip_row.current.visible = False
+        self._cerrar_sidebar()
         self.page.update()
 
     def _eliminar_chat_dialog(self, chat_id, titulo):
@@ -599,7 +639,7 @@ class App:
         contenido_api = []
         contenido_api.append({
             "role": "system",
-            "content": "Responde en español de forma clara y concisa. Si te envían una imagen, describe lo que ves.",
+            "content": "Responde en español con formato Markdown. Para fórmulas matemáticas usa LaTeX: $...$ en línea y $$...$$ en bloque. Si te envían una imagen, describe lo que ves.",
         })
         for rol, texto, imagen_path in historial_db:
             rol_map = rol_api.get(rol, rol)
@@ -670,6 +710,8 @@ class App:
     def _toggle_sidebar(self, e):
         self.sidebar_visible = not self.sidebar_visible
         self.sidebar_container.visible = self.sidebar_visible
+        if getattr(self, "sidebar_scrim", None) is not None:
+            self.sidebar_scrim.visible = self.sidebar_visible
         self.page.update()
 
     def _sidebar(self):
@@ -709,6 +751,9 @@ class App:
             width=280,
             bgcolor="#121212",
             visible=self.sidebar_visible,
+            left=0,
+            top=0,
+            bottom=0,
         )
         return self.sidebar_container
 
@@ -784,18 +829,22 @@ class App:
             expand=True,
         )
 
-        # Sidebar visible por defecto; en pantallas pequeñas empieza oculto
-        if page.width and page.width < 700:
-            self.sidebar_visible = False
+        sidebar = self._sidebar()
+        self.sidebar_scrim = ft.Container(
+            expand=True,
+            bgcolor="#88000000",
+            visible=self.sidebar_visible,
+            on_click=self._toggle_sidebar,
+        )
 
         page.add(
-            ft.Row(
+            ft.Stack(
                 [
-                    self._sidebar(),
                     contenido_principal,
+                    self.sidebar_scrim,
+                    sidebar,
                 ],
                 expand=True,
-                spacing=0,
             )
         )
 

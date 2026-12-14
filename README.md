@@ -39,19 +39,19 @@ Para actualizarlo: `cd proxy; npx wrangler deploy`.
 
 ## Publicar como servicio en ai.yeremisb.com
 
-El build web se publica en el repo `YeremiSB/bast.yeremisb.com` (GitHub Pages)
+El build web se publica en el repo `YeremiSB/BAST-AI` (GitHub Pages)
 sirviendo el dominio `ai.yeremisb.com` (`ia.yeremisb.com` redirige ahí):
 
 ```powershell
 .\deploy.ps1
 ```
 
-La primera vez: crear ese repo (`gh repo create YeremiSB/bast.yeremisb.com --public`)
+La primera vez: crear ese repo (`gh repo create YeremiSB/BAST-AI --public`)
 y agregar en el DNS de `yeremisb.com` los registros
 `CNAME ai -> YeremiSB.github.io` (proxy de Cloudflare **apagado**, para el certificado de Pages)
 e `ia -> yeremisb.github.io` (proxy **encendido**: ahí manda el worker de `proxy-redirect/`, que redirige a `ai`).
 El script compila con skwasm, copia
-`build/web` al repo clonado al lado (`..\bast.yeremisb.com`), pone el archivo
+`build/web` al repo clonado al lado (`..\BAST AI APP`), pone el archivo
 `CNAME` (`ai.yeremisb.com`) y hace push. La BD y la clave nunca van al build (ver
 `tool.flet.app.exclude` en `pyproject.toml`).
 

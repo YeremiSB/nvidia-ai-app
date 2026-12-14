@@ -1,10 +1,11 @@
-# Publica el build web en el repo bast.yeremisb.com (GitHub Pages).
+# Publica el build web en el repo YeremiSB/BAST-AI (GitHub Pages).
 # El dominio servido es ai.yeremisb.com (ia.yeremisb.com redirige ahi).
 # Uso:  .\deploy.ps1
-# Requisitos: repo YeremiSB/bast.yeremisb.com creado (gh lo crea la primera vez),
-# clonado al lado de esta carpeta como ..\bast.yeremisb.com, y los registros DNS
-# CNAME ai -> YeremiSB.github.io e ia -> YeremiSB.github.io (proxy APAGADO si
-# el DNS esta en Cloudflare, para que Pages pueda emitir el certificado).
+# Requisitos: repo YeremiSB/BAST-AI creado (gh lo crea la primera vez),
+# clonado al lado de esta carpeta como ..\BAST AI APP, y los registros DNS
+# CNAME ai -> YeremiSB.github.io (proxy APAGADO en Cloudflare, para que Pages
+# emita el certificado) e ia -> YeremiSB.github.io (proxy ENCENDIDO: worker
+# de proxy-redirect/ que redirige a ai).
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 Set-Location $PSScriptRoot
@@ -14,10 +15,10 @@ $env:PYTHONIOENCODING = "utf-8"
 & ".\.venv\Scripts\flet.exe" build web
 if ($LASTEXITCODE -ne 0) { throw "flet build web fallo (exit $LASTEXITCODE)" }
 
-$dest = Join-Path (Split-Path $PSScriptRoot) "bast.yeremisb.com"
+$dest = Join-Path (Split-Path $PSScriptRoot) "BAST AI APP"
 if (-not (Test-Path $dest)) {
-    gh repo clone YeremiSB/bast.yeremisb.com $dest
-    if ($LASTEXITCODE -ne 0) { throw "No se pudo clonar YeremiSB/bast.yeremisb.com" }
+    gh repo clone YeremiSB/BAST-AI $dest
+    if ($LASTEXITCODE -ne 0) { throw "No se pudo clonar YeremiSB/BAST-AI" }
 }
 
 Copy-Item "build\web\*" $dest -Recurse -Force

@@ -662,13 +662,30 @@ class App:
     def _burbuja_ia_vacia(self):
         md = self._markdown_ia("")
         puntos = ft.Text(
-            "", visible=False, color=VERDE_YEREMISB_CLARO, size=16, font_family="Space Grotesk"
+            "", visible=False, color=VERDE_YEREMISB_CLARO, size=14, font_family="Space Grotesk"
+        )
+        label = ft.Text(
+            "Escribiendo", visible=False, color="#888888", size=12, font_family="Space Grotesk"
+        )
+        spinner = ft.ProgressRing(
+            width=16, height=16, stroke_width=2, visible=False, color=VERDE_YEREMISB_CLARO
         )
         fila = ft.Row(
             alignment=ft.MainAxisAlignment.START,
             controls=[
                 ft.Container(
-                    content=ft.Column(controls=[puntos, md], spacing=8),
+                    content=ft.Column(
+                        controls=[
+                            ft.Row(
+                                spacing=8,
+                                controls=[spinner, label, puntos],
+                                alignment=ft.MainAxisAlignment.START,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                            md,
+                        ],
+                        spacing=8,
+                    ),
                     bgcolor=COLOR_IA_BG,
                     padding=14,
                     border_radius=ft.border_radius.BorderRadius(14, 14, 4, 14),
@@ -678,7 +695,7 @@ class App:
         )
         self.mensajes.controls.append(fila)
         self._actualizar_mensajes()
-        return fila, md, puntos
+        return fila, md, puntos, label, spinner
 
     def _burbuja(self, rol, texto, imagen_path=None):
         es_usuario = rol == "usuario"
@@ -1099,7 +1116,7 @@ class App:
                 yield delta
 
     async def _responder_streaming(self, generador):
-        fila_vacia, md_ia, puntos = self._burbuja_ia_vacia()
+        fila_vacia, md_ia, puntos, label, spinner = self._burbuja_ia_vacia()
         loop = asyncio.get_running_loop()
         acumulado = ""
         ultimo_update = 0.0
@@ -1108,17 +1125,24 @@ class App:
         async def animar_puntos():
             try:
                 puntos.visible = True
-                puntos.value = "●"
+                label.visible = True
+                spinner.visible = True
                 puntos.update()
+                label.update()
+                spinner.update()
                 while True:
-                    for n in (2, 3, 1):
+                    for n in (1, 2, 3, 2, 1):
                         puntos.value = "●" * n
                         puntos.update()
-                        await asyncio.sleep(0.35)
+                        await asyncio.sleep(0.2)
             except asyncio.CancelledError:
                 puntos.visible = False
+                label.visible = False
+                spinner.visible = False
                 try:
                     puntos.update()
+                    label.update()
+                    spinner.update()
                 except Exception:
                     pass
                 raise

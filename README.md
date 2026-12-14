@@ -21,13 +21,29 @@ Sácala gratis en https://build.nvidia.com — no la compartas ni la subas al re
 ## Web
 
 ```bash
-flet build web --exclude tmp     # renderer skwasm ya va en pyproject.toml
+flet build web                   # renderer skwasm y exclusiones en pyproject.toml
+                                 # (la BD, la clave y los logs NUNCA van al build)
 python serve_gzip.py 8001        # servidor estatico con gzip + cache (recomendado)
 # o: flet serve                  # simple, sin gzip: carga mucho mas lenta
 ```
 
 En web los chats se guardan en `localStorage` (clave `bast_db_v1`); en
 desktop/Android en `bast_ai.db` (SQLite) junto a `main.py`.
+
+## Publicar como servicio en bast.yeremisb.com
+
+El build web se publica en el repo `YeremiSB/bast.yeremisb.com` (GitHub Pages):
+
+```powershell
+.\deploy.ps1
+```
+
+La primera vez: crear ese repo (`gh repo create YeremiSB/bast.yeremisb.com --public`)
+y agregar en el registrador de `yeremisb.com` el registro DNS
+`CNAME bast -> YeremiSB.github.io`. El script compila con skwasm, copia
+`build/web` al repo clonado al lado (`..\bast.yeremisb.com`), pone el archivo
+`CNAME` y hace push. La BD y la clave nunca van al build (ver
+`tool.flet.app.exclude` en `pyproject.toml`).
 
 ## Archivos privados (nunca al repo)
 

@@ -6,6 +6,7 @@
 # CNAME ai -> YeremiSB.github.io e ia -> YeremiSB.github.io (proxy APAGADO si
 # el DNS esta en Cloudflare, para que Pages pueda emitir el certificado).
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
 Set-Location $PSScriptRoot
 
 $env:PYTHONUTF8 = "1"

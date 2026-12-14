@@ -661,11 +661,14 @@ class App:
 
     def _burbuja_ia_vacia(self):
         md = self._markdown_ia("")
+        puntos = ft.Text(
+            "", visible=False, color=VERDE_YEREMISB_CLARO, size=16, font_family="Space Grotesk"
+        )
         fila = ft.Row(
             alignment=ft.MainAxisAlignment.START,
             controls=[
                 ft.Container(
-                    content=ft.Column(controls=[md], spacing=8),
+                    content=ft.Column(controls=[puntos, md], spacing=8),
                     bgcolor=COLOR_IA_BG,
                     padding=14,
                     border_radius=ft.border_radius.BorderRadius(14, 14, 4, 14),
@@ -675,7 +678,7 @@ class App:
         )
         self.mensajes.controls.append(fila)
         self._actualizar_mensajes()
-        return fila, md
+        return fila, md, puntos
 
     def _burbuja(self, rol, texto, imagen_path=None):
         es_usuario = rol == "usuario"
@@ -1096,12 +1099,46 @@ class App:
                 yield delta
 
     async def _responder_streaming(self, generador):
-        fila_vacia, md_ia = self._burbuja_ia_vacia()
+        fila_vacia, md_ia, puntos = self._burbuja_ia_vacia()
         loop = asyncio.get_running_loop()
         acumulado = ""
         ultimo_update = 0.0
+        tarea_puntos = None
+
+        async def animar_puntos():
+            try:
+                puntos.visible = True
+                puntos.value = "●"
+                puntos.update()
+                while True:
+                    for n in (2, 3, 1):
+                        puntos.value = "●" * n
+                        puntos.update()
+                        await asyncio.sleep(0.35)
+            except asyncio.CancelledError:
+                puntos.visible = False
+                try:
+                    puntos.update()
+                except Exception:
+                    pass
+                raise
+
+        async def detener_puntos():
+            nonlocal tarea_puntos
+            if tarea_puntos is None:
+                return
+            tarea_puntos.cancel()
+            try:
+                await tarea_puntos
+            except asyncio.CancelledError:
+                pass
+            tarea_puntos = None
+
+        tarea_puntos = asyncio.create_task(animar_puntos())
         try:
             async for delta in generador:
+                if tarea_puntos is not None:
+                    await detener_puntos()
                 acumulado += delta
                 ahora = loop.time()
                 if ahora - ultimo_update >= 0.15:
@@ -1109,11 +1146,13 @@ class App:
                     md_ia.update()
                     ultimo_update = ahora
         except asyncio.CancelledError:
+            tarea_puntos.cancel()
             if fila_vacia in self.mensajes.controls:
                 self.mensajes.controls.remove(fila_vacia)
             self._actualizar_mensajes()
             raise
         except Exception:
+            tarea_puntos.cancel()
             if not acumulado:
                 if fila_vacia in self.mensajes.controls:
                     self.mensajes.controls.remove(fila_vacia)
@@ -1124,6 +1163,7 @@ class App:
             if self.chat_activo:
                 guardar_mensaje(self.chat_activo, "ia", acumulado)
             return
+        await detener_puntos()
         md_ia.value = self._normalizar_latex(acumulado)
         md_ia.update()
         if self.chat_activo:
@@ -1172,7 +1212,7 @@ class App:
         contenido_api = []
         contenido_api.append({
             "role": "system",
-            "content": "Responde en español con formato Markdown. Para fórmulas matemáticas usa LaTeX: $...$ en línea y $$...$$ en bloque. Si te envían una imagen, descríbela; si te envían un archivo de texto o código, úsalo como contexto para responder.",
+            "content": "Eres BAST AI, un asistente de IA creado por YeremiSB. Cuando te pregunten quién eres o cómo te llamas, responde que eres BAST AI. Responde en español con formato Markdown. Para fórmulas matemáticas usa LaTeX: $...$ en línea y $$...$$ en bloque. Si te envían una imagen, descríbela; si te envían un archivo de texto o código, úsalo como contexto para responder.",
         })
         for rol, texto, imagen_path in historial_db:
             rol_map = rol_api.get(rol, rol)

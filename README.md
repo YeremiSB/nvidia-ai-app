@@ -30,6 +30,13 @@ python serve_gzip.py 8001        # servidor estatico con gzip + cache (recomenda
 En web los chats se guardan en `localStorage` (clave `bast_db_v1`); en
 desktop/Android en `bast_ai.db` (SQLite) junto a `main.py`.
 
+Las llamadas del navegador a la API de NVIDIA pasan por el worker de
+`proxy/` (`bast-proxy.yeremisebastian15.workers.dev`): la API solo manda
+headers CORS para `build.nvidia.com`, así que sin proxy el navegador
+bloquea la petición ("Failed to fetch"). El worker reenvía el POST tal
+cual (streaming incluido) y solo acepta los orígenes de la app.
+Para actualizarlo: `cd proxy; npx wrangler deploy`.
+
 ## Publicar como servicio en bast.yeremisb.com
 
 El build web se publica en el repo `YeremiSB/bast.yeremisb.com` (GitHub Pages):

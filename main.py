@@ -23,6 +23,13 @@ if ES_WEB:
         _ls = None
 
 URL_NVIDIA = "https://integrate.api.nvidia.com/v1/chat/completions"
+# La API de NVIDIA solo manda CORS para build.nvidia.com; desde el navegador
+# hay que pasar por nuestro worker (proxy/): reenvia tal cual y pone el ACAO.
+URL_PROXY_WEB = "https://bast-proxy.yeremisebastian15.workers.dev/"
+
+
+def _headers_web():
+    return {**headers, "X-Bast-Proxy": "1"}
 
 
 def _ls_get(clave):
@@ -1006,9 +1013,9 @@ class App:
         from pyodide.http import pyfetch
 
         resp = await pyfetch(
-            URL_NVIDIA,
+            URL_PROXY_WEB,
             method="POST",
-            headers=headers,
+            headers=_headers_web(),
             body=json.dumps({**peticion, "stream": True}),
         )
         if resp.status >= 400:
@@ -1149,9 +1156,9 @@ class App:
                 except Exception:
                     from pyodide.http import pyfetch
                     resp = await pyfetch(
-                        URL_NVIDIA,
+                        URL_PROXY_WEB,
                         method="POST",
-                        headers=headers,
+                        headers=_headers_web(),
                         body=json.dumps(peticion),
                     )
                     cuerpo = await resp.bytes()

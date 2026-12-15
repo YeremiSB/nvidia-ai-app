@@ -1382,7 +1382,7 @@ class App:
         self.page.show_dialog(dialog)
 
     def _refrescar_lista_chats(self):
-        self.lista_chats.controls.clear()
+        filas = []
         chats = listar_chats()
         for chat_id, titulo, fecha in chats:
             es_activo = chat_id == self.chat_activo
@@ -1432,7 +1432,10 @@ class App:
                 on_click=lambda e, cid=chat_id, t=titulo: self._seleccionar_chat(e, cid, t),
                 ink=True,
             )
-        self.lista_chats.controls.append(fila_chat)
+        filas.append(fila_chat)
+        # Asignar lista nueva (no mutar in-place): Flet 1.1.4 no siempre
+        # refleja clear()/append() sobre un ListView ya montado.
+        self.lista_chats.controls = filas
         try:
             self.lista_chats.update()
         except Exception:
@@ -1870,6 +1873,12 @@ class App:
 
     def _toggle_sidebar(self, e):
         self.sidebar_visible = not self.sidebar_visible
+        if self.sidebar_visible:
+            # Reconstruir siempre al abrir: garantiza que la lista refleje la DB.
+            try:
+                self._refrescar_lista_chats()
+            except Exception:
+                pass
         self.sidebar_container.visible = self.sidebar_visible
         if getattr(self, "sidebar_scrim", None) is not None:
             self.sidebar_scrim.visible = self.sidebar_visible

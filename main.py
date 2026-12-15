@@ -1876,9 +1876,12 @@ class App:
         self.sidebar_container.visible = self.sidebar_visible
         if getattr(self, "sidebar_scrim", None) is not None:
             self.sidebar_scrim.visible = self.sidebar_visible
+        # OJO orden de parches: primero se envía la visibilidad SOLA.
+        # Si el refresco (lista_chats.update()) sale en el mismo paquete que
+        # el visible=True, el cliente lo procesa aún invisible y descarta
+        # los hijos nuevos para siempre (el servidor cree que sincronizó).
+        self.page.update()
         if self.sidebar_visible:
-            # Refrescar DESPUÉS de hacerlo visible: el cliente descarta
-            # parches de hijos en subárboles invisibles y nunca los reenvía.
             try:
                 self._refrescar_lista_chats()
             except Exception:

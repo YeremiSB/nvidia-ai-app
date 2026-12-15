@@ -59,6 +59,34 @@ def _ls_obtener():
         _ls = None
     return None
 
+
+def _ls_eval_get(clave):
+    """Fallback: lee localStorage vía js.eval si el acceso por objeto falla."""
+    if not ES_WEB:
+        return None
+    try:
+        import js as _js_mod
+        esc = clave.replace("\\", "\\\\").replace("'", "\\'")
+        resultado = _js_mod.eval(f"localStorage.getItem('{esc}')")
+        if resultado is not None:
+            return str(resultado)
+    except Exception:
+        pass
+    return None
+
+
+def _ls_eval_set(clave, valor):
+    """Fallback: escribe localStorage vía js.eval si el acceso por objeto falla."""
+    if not ES_WEB:
+        return
+    try:
+        import js as _js_mod
+        esc_k = clave.replace("\\", "\\\\").replace("'", "\\'")
+        esc_v = str(valor).replace("\\", "\\\\").replace("'", "\\'")
+        _js_mod.eval(f"localStorage.setItem('{esc_k}', '{esc_v}')")
+    except Exception:
+        pass
+
 URL_NVIDIA = "https://integrate.api.nvidia.com/v1/chat/completions"
 # La API de NVIDIA solo manda CORS para build.nvidia.com; desde el navegador
 # hay que pasar por nuestro worker (proxy/): reenvia tal cual y pone el ACAO.
@@ -71,23 +99,26 @@ def _headers_web():
 
 def _ls_get(clave):
     _ls_ref = _ls_obtener()
-    if _ls_ref is None:
-        return None
-    try:
-        valor = _ls_ref.getItem(clave)
-        return str(valor) if valor is not None else None
-    except Exception:
-        return None
+    if _ls_ref is not None:
+        try:
+            valor = _ls_ref.getItem(clave)
+            return str(valor) if valor is not None else None
+        except Exception:
+            pass
+    # Fallback: js.eval directo si el acceso por objeto falló
+    return _ls_eval_get(clave)
 
 
 def _ls_set(clave, valor):
     _ls_ref = _ls_obtener()
-    if _ls_ref is None:
-        return
-    try:
-        _ls_ref.setItem(clave, valor)
-    except Exception:
-        pass
+    if _ls_ref is not None:
+        try:
+            _ls_ref.setItem(clave, valor)
+            return
+        except Exception:
+            pass
+    # Fallback: js.eval directo si el acceso por objeto falló
+    _ls_eval_set(clave, valor)
 
 
 NEGRO_YEREMISB = "#0a0e0a"

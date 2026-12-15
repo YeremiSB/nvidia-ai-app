@@ -52,7 +52,7 @@ def _ls_obtener():
     # Camino 4: js.eval para forzar acceso global
     try:
         import js as _js_mod
-        _ls = _js_mod.eval("localStorage")
+        _ls = _js_mod.eval("window.localStorage")
         _ls.getItem("__bast_test__")
         return _ls
     except Exception:
@@ -67,7 +67,17 @@ def _ls_eval_get(clave):
     try:
         import js as _js_mod
         esc = clave.replace("\\", "\\\\").replace("'", "\\'")
-        resultado = _js_mod.eval(f"localStorage.getItem('{esc}')")
+        resultado = _js_mod.eval(f"window.localStorage.getItem('{esc}')")
+        if resultado is not None:
+            return str(resultado)
+    except Exception:
+        pass
+    # Fallback 2: variable global window.__bast_*
+    try:
+        import js as _js_mod
+        esc = clave.replace("\\", "\\\\").replace("'", "\\'")
+        var = f"window.__bast_{esc}"
+        resultado = _js_mod.eval(var)
         if resultado is not None:
             return str(resultado)
     except Exception:
@@ -83,7 +93,16 @@ def _ls_eval_set(clave, valor):
         import js as _js_mod
         esc_k = clave.replace("\\", "\\\\").replace("'", "\\'")
         esc_v = str(valor).replace("\\", "\\\\").replace("'", "\\'")
-        _js_mod.eval(f"localStorage.setItem('{esc_k}', '{esc_v}')")
+        _js_mod.eval(f"window.localStorage.setItem('{esc_k}', '{esc_v}')")
+    except Exception:
+        pass
+    # Fallback 2: variable global window.__bast_*
+    try:
+        import js as _js_mod
+        esc_k = clave.replace("\\", "\\\\").replace("'", "\\'")
+        esc_v = str(valor).replace("\\", "\\\\").replace("'", "\\'")
+        var = f"window.__bast_{esc_k}"
+        _js_mod.eval(f"{var} = '{esc_v}'")
     except Exception:
         pass
 

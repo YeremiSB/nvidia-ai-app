@@ -29,7 +29,7 @@ URL_PROXY_WEB = "https://bast-proxy.yeremisebastian15.workers.dev/"
 
 
 def _headers_web():
-    return {**headers, "X-Bast-Proxy": "1"}
+    return {**headers, "X-Bast-Proxy": "1", "Accept": "text/event-stream"}
 
 
 def _ls_get(clave):

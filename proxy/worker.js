@@ -39,7 +39,7 @@ export default {
       headers: {
         "Authorization": request.headers.get("Authorization") || "",
         "Content-Type": "application/json",
-        "Accept": request.headers.get("Accept") || "application/json",
+        "Accept": "text/event-stream",
       },
       body: request.body,
     });

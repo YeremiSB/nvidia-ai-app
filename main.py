@@ -517,11 +517,14 @@ class App:
     def _texto_oficina(self, adjunto):
         """Extrae texto de archivos de Office (.docx, .pptx, .xlsx/.xls)."""
         ext = self._ext_adjunto(adjunto)
+        nombre = adjunto.get("name", "archivo") if isinstance(adjunto, dict) else "archivo"
         try:
             if ext == ".docx":
                 from docx import Document
-                bytes_data = self._bytes_adjunto(adjunto)
                 import io
+                bytes_data = self._bytes_adjunto(adjunto)
+                if not bytes_data:
+                    return f"[No se pudo leer el contenido de {nombre}: el archivo está vacío o no se pudieron extraer los bytes]"
                 doc = Document(io.BytesIO(bytes_data))
                 partes = []
                 for p in doc.paragraphs:
@@ -532,11 +535,16 @@ class App:
                         celdas = [c.text.strip() for c in fila.cells if c.text.strip()]
                         if celdas:
                             partes.append(" | ".join(celdas))
-                return "\n".join(partes)[:12000]
+                contenido = "\n".join(partes)[:12000]
+                if not contenido.strip():
+                    return f"[El archivo {nombre} no contiene texto extraíble]"
+                return contenido
             if ext == ".pptx":
                 from pptx import Presentation
                 import io
                 bytes_data = self._bytes_adjunto(adjunto)
+                if not bytes_data:
+                    return f"[No se pudo leer el contenido de {nombre}: el archivo está vacío o no se pudieron extraer los bytes]"
                 prs = Presentation(io.BytesIO(bytes_data))
                 partes = []
                 for diapositiva in prs.slides:
@@ -551,11 +559,16 @@ class App:
                                 celdas = [c.text.strip() for c in fila.cells if c.text.strip()]
                                 if celdas:
                                     partes.append(" | ".join(celdas))
-                return "\n".join(partes)[:12000]
+                contenido = "\n".join(partes)[:12000]
+                if not contenido.strip():
+                    return f"[El archivo {nombre} no contiene texto extraíble]"
+                return contenido
             if ext in (".xlsx", ".xls"):
                 import openpyxl
                 import io
                 bytes_data = self._bytes_adjunto(adjunto)
+                if not bytes_data:
+                    return f"[No se pudo leer el contenido de {nombre}: el archivo está vacío o no se pudieron extraer los bytes]"
                 wb = openpyxl.load_workbook(io.BytesIO(bytes_data), data_only=True, read_only=True)
                 partes = []
                 for hoja in wb.worksheets:
@@ -564,10 +577,13 @@ class App:
                         celdas = [str(c) for c in fila if c is not None and str(c).strip()]
                         if celdas:
                             partes.append(" | ".join(celdas))
-                return "\n".join(partes)[:12000]
-        except Exception:
-            return ""
-        return ""
+                contenido = "\n".join(partes)[:12000]
+                if not contenido.strip():
+                    return f"[El archivo {nombre} no contiene texto extraíble]"
+                return contenido
+        except Exception as ex:
+            return f"[Error al leer {nombre}: {str(ex)[:200]}]"
+        return f"[No se pudo extraer texto de {nombre}]"
 
     def _partes_adjunto_api(self, adjunto):
         ext = self._ext_adjunto(adjunto)

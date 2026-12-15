@@ -44,7 +44,15 @@ export default {
       body: request.body,
     });
 
-    const salida = new Response(respuesta.body, respuesta);
+    const salida = new Response(respuesta.body, {
+      status: respuesta.status,
+      statusText: respuesta.statusText,
+      headers: respuesta.headers,
+    });
+    // Headers para que el navegador no bufferice el streaming SSE
+    salida.headers.set("Cache-Control", "no-cache, no-transform");
+    salida.headers.set("X-Accel-Buffering", "no");
+    salida.headers.set("Connection", "keep-alive");
     for (const [k, v] of Object.entries(cors)) {
       salida.headers.set(k, v);
     }

@@ -1384,6 +1384,8 @@ class App:
     def _refrescar_lista_chats(self):
         filas = []
         chats = listar_chats()
+        if getattr(self, "lbl_chats", None) is not None:
+            self.lbl_chats.value = f"Chats ({len(chats)})"  # TEMP diagnóstico
         for chat_id, titulo, fecha in chats:
             es_activo = chat_id == self.chat_activo
             fila_chat = ft.Container(
@@ -1889,6 +1891,7 @@ class App:
         self.page.update()
 
     def _sidebar(self):
+        self.lbl_chats = ft.Text("Chats", size=16, weight=ft.FontWeight.BOLD, color="#ffffff", font_family="Space Grotesk")
         self.sidebar_container = ft.Container(
             content=ft.Column(
                 [
@@ -1912,7 +1915,7 @@ class App:
                         content=ft.Row(
                             [
                                 self.btn_nuevo_chat,
-                                ft.Text("Chats", size=16, weight=ft.FontWeight.BOLD, color="#ffffff", font_family="Space Grotesk"),
+                                self.lbl_chats,
                             ],
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         ),

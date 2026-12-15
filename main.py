@@ -1319,8 +1319,11 @@ class App:
                 if tarea_puntos is not None:
                     await detener_puntos()
                 acumulado += delta
+                # En web, no actualizar la UI durante la acumulación: el proxy
+                # devuelve el cuerpo completo de golpe y el efecto de escritura
+                # se aplica después. En desktop sí actualizar gradualmente.
                 ahora = loop.time()
-                if ahora - ultimo_update >= 0.15:
+                if not ES_WEB and ahora - ultimo_update >= 0.15:
                     md_ia.value = self._normalizar_latex(acumulado)
                     md_ia.update()
                     ultimo_update = ahora
@@ -1344,11 +1347,10 @@ class App:
             return
 
         # Efecto de escritura cuando el proxy bufferiza todo el texto de golpe:
-        # si el streaming llegó en menos de 0.5s, revelar gradualmente.
+        # En web (pyodide) llegamos con todo el cuerpo de una vez, así que revelar
+        # gradualmente para que se vea como streaming.
         await detener_puntos()
         if ES_WEB and acumulado:
-            # Cuando el proxy bufferiza todo el texto de golpe (común en web),
-            # revelar gradualmente con efecto de escritura para que se vea streaming.
             texto_final = self._normalizar_latex(acumulado)
             md_ia.value = ""
             md_ia.update()

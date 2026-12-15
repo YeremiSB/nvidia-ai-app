@@ -25,21 +25,38 @@ def _ls_obtener():
         return _ls
     if not ES_WEB:
         return None
-    caminos = [
-        lambda: __import__("js").localStorage,
-        lambda: __import__("js").window.localStorage,
-        lambda: __import__("js").eval("localStorage"),
-    ]
-    for camino in caminos:
-        try:
-            _ls = camino()
-            if _ls is not None:
-                # Verificación rápida que funcione
-                _ls.getItem("__bast_test__")
-                return _ls
-        except Exception:
-            _ls = None
-            continue
+    # Camino 1: from js import window -> window.localStorage
+    try:
+        from js import window as _w
+        _ls = _w.localStorage
+        _ls.getItem("__bast_test__")
+        return _ls
+    except Exception:
+        _ls = None
+    # Camino 2: from js import localStorage
+    try:
+        from js import localStorage as _ls_mod
+        _ls = _ls_mod
+        _ls.getItem("__bast_test__")
+        return _ls
+    except Exception:
+        _ls = None
+    # Camino 3: import js -> js.window.localStorage
+    try:
+        import js as _js_mod
+        _ls = _js_mod.window.localStorage
+        _ls.getItem("__bast_test__")
+        return _ls
+    except Exception:
+        _ls = None
+    # Camino 4: js.eval para forzar acceso global
+    try:
+        import js as _js_mod
+        _ls = _js_mod.eval("localStorage")
+        _ls.getItem("__bast_test__")
+        return _ls
+    except Exception:
+        _ls = None
     return None
 
 URL_NVIDIA = "https://integrate.api.nvidia.com/v1/chat/completions"

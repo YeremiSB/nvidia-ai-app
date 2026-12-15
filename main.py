@@ -22,20 +22,24 @@ _ls = None
 # pyodide puede no tener acceso a localStorage según el contexto de ejecución.
 _prefs = None
 _prefs_mirror = {}
+_prefs_pendientes = {}
+_prefs_diag = ""
 
 
 def _programar_prefs_set(clave, valor):
-    """Agenda una escritura async en SharedPreferences si hay loop corriendo."""
+    """Agenda una escritura async en SharedPreferences; si no hay loop, queda pendiente."""
     if _prefs is None or not ES_WEB:
         return False
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        _prefs_pendientes[str(clave)] = str(valor)
         return False
     try:
         loop.create_task(_prefs.set(str(clave), str(valor)))
         return True
     except Exception:
+        _prefs_pendientes[str(clave)] = str(valor)
         return False
 
 
@@ -170,24 +174,35 @@ def _ls_set(clave, valor):
     _ls_eval_set(clave, valor)
 
 
-async def _cargar_prefs_iniciales(al_cargar=None):
+async def _cargar_prefs_iniciales():
     """Lee clave y dump de la DB desde SharedPreferences al arrancar (web).
 
-    Restaura la DB en memoria si está vacía y aplica la clave guardada.
-    Llama a `al_cargar()` al final para que la UI refresque la lista de chats.
+    Incluye una sonda set/get y deja el resultado en `_prefs_diag` para
+    mostrarlo en la UI: así se distingue servicio ausente, error de
+    invocación, set rechazado (False) o lectura vacía.
     """
-    global _clave_en_uso
+    global _clave_en_uso, _prefs_diag
+    partes = []
     if _prefs is None or not ES_WEB:
+        _prefs_diag = "sin servicio SharedPreferences"
         return
+    partes.append(f"jsLS={'sí' if _ls_obtener() is not None else 'no'}")
+    try:
+        ok_set = await _prefs.set("__bast_probe__", "ok")
+        probe = await _prefs.get("__bast_probe__")
+        partes.append(f"sonda set={ok_set!r} get={probe!r}")
+    except Exception as ex:
+        partes.append(f"sonda ERROR {ex!r}")
     try:
         clave = await _prefs.get("nvidia_key")
+        partes.append(f"clave={'sí' if clave else 'no'}")
         if clave:
             _prefs_mirror["nvidia_key"] = str(clave)
             if not _clave_en_uso:
                 _clave_en_uso = str(clave)
                 _aplicar_clave(_clave_en_uso)
-    except Exception:
-        pass
+    except Exception as ex:
+        partes.append(f"clave ERROR {ex!r}")
     try:
         dump = await _prefs.get("bast_db_v1")
         if dump:
@@ -195,16 +210,30 @@ async def _cargar_prefs_iniciales(al_cargar=None):
             conn = _conectar()
             cur = conn.cursor()
             cur.execute("SELECT COUNT(*) FROM chats")
-            total = cur.fetchone()[0]
-            if not total:
+            if not cur.fetchone()[0]:
                 conn.executescript(str(dump))
-    except Exception:
-        pass
-    if al_cargar is not None:
+                cur.execute("SELECT COUNT(*) FROM chats")
+                partes.append(f"db=sí restaurados={cur.fetchone()[0]} chats")
+            else:
+                partes.append("db=sí (ya había chats)")
+        else:
+            partes.append("db=no")
+    except Exception as ex:
+        partes.append(f"db ERROR {ex!r}")
+    _prefs_diag = " · ".join(partes)
+
+
+async def _descargar_prefs_pendientes():
+    """Escribe en SharedPreferences lo que quedó pendiente por falta de loop."""
+    if _prefs is None or not ES_WEB:
+        return
+    pendientes = list(_prefs_pendientes.items())
+    _prefs_pendientes.clear()
+    for clave, valor in pendientes:
         try:
-            al_cargar()
+            await _prefs.set(clave, valor)
         except Exception:
-            pass
+            _prefs_pendientes[clave] = valor
 
 
 def _pdf_contenido_a_texto(contenido):
@@ -1719,18 +1748,28 @@ class App:
             global _clave_en_uso
             clave = (campo_clave.value or "").strip()
             _guardar_clave(clave)
+            verificada = None
             if ES_WEB and _prefs is not None:
                 try:
-                    await _prefs.set("nvidia_key", clave)
+                    ok_set = await _prefs.set("nvidia_key", clave)
+                    leida = await _prefs.get("nvidia_key")
+                    verificada = bool(ok_set) and (leida == clave or (not clave and not leida))
                 except Exception:
-                    pass
+                    verificada = False
+                await _descargar_prefs_pendientes()
             if not clave:
                 _clave_en_uso = None
                 _obtener_clave()
             self.page.pop_dialog()
-            self._agregar_mensaje_sistema(
-                "Clave NVIDIA guardada en este dispositivo." if clave else "Clave borrada; se usará NVIDIA_API_KEY si está configurada."
-            )
+            if clave:
+                msg = "Clave NVIDIA guardada en este dispositivo."
+                if ES_WEB:
+                    msg += " Verificada al releerla." if verificada else " OJO: no se pudo verificar la escritura."
+                self._agregar_mensaje_sistema(msg)
+            else:
+                self._agregar_mensaje_sistema(
+                    "Clave borrada; se usará NVIDIA_API_KEY si está configurada."
+                )
 
         dialog = ft.AlertDialog(
             modal=True,
@@ -1884,7 +1923,8 @@ class App:
         except Exception:
             pass
 
-    def main(self, page: ft.Page):
+    async def main(self, page: ft.Page):
+        global _prefs, _prefs_diag
         self.page = page
         page.title = "BAST AI - Asistente de IA"
         page.bgcolor = NEGRO_YEREMISB
@@ -1898,15 +1938,19 @@ class App:
         page.theme = ft.Theme(font_family="Space Grotesk")
 
         if ES_WEB:
-            global _prefs
             try:
                 _prefs = ft.SharedPreferences()
                 page.services.append(_prefs)
-                asyncio.get_running_loop().create_task(
-                    _cargar_prefs_iniciales(self._tras_cargar_prefs)
-                )
-            except Exception:
+            except Exception as ex:
                 _prefs = None
+                _prefs_diag = f"servicio ERROR: {ex!r}"
+            if _prefs is not None:
+                try:
+                    page.update()
+                except Exception:
+                    pass
+                await _cargar_prefs_iniciales()
+                await _descargar_prefs_pendientes()
 
         _obtener_clave()
 
@@ -2005,6 +2049,11 @@ class App:
         else:
             self._crear_nuevo_chat(None)
         self._refrescar_lista_chats()
+
+        if ES_WEB:
+            self._agregar_mensaje_sistema(
+                f"Diagnóstico persistencia → {_prefs_diag or 'sin datos'}"
+            )
 
 
 window = App()

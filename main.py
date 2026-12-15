@@ -211,6 +211,11 @@ async def _cargar_prefs_iniciales():
             cur = conn.cursor()
             cur.execute("SELECT COUNT(*) FROM chats")
             if not cur.fetchone()[0]:
+                # init_db() ya creó las tablas vacías: hay que soltarlas
+                # antes de ejecutar el dump (su CREATE TABLE no lleva IF NOT EXISTS).
+                conn.executescript(
+                    "DROP TABLE IF EXISTS mensajes; DROP TABLE IF EXISTS chats;"
+                )
                 conn.executescript(str(dump))
                 cur.execute("SELECT COUNT(*) FROM chats")
                 partes.append(f"db=sí restaurados={cur.fetchone()[0]} chats")

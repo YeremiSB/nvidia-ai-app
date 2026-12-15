@@ -64,6 +64,7 @@ EXTS_TEXTO = {
     ".java", ".c", ".cpp", ".h", ".log", ".xml", ".yml", ".yaml", ".sh",
     ".rb", ".php", ".sql", ".kt", ".swift", ".rs", ".go", ".lua", ".pl",
 }
+EXTS_OFICINA = {".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls"}
 _DIR_BASE = os.environ.get("FLET_APP_STORAGE_DATA") or os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(_DIR_BASE, "bast_ai.db")
 CLAVE_PATH = os.path.join(_DIR_BASE, "api_key.txt")
@@ -505,17 +506,75 @@ class App:
         return b""
 
     def _texto_adjunto(self, adjunto):
+        ext = self._ext_adjunto(adjunto)
+        if ext in EXTS_OFICINA:
+            return self._texto_oficina(adjunto)
         try:
             return self._bytes_adjunto(adjunto).decode("utf-8", errors="replace")[:12000]
         except Exception:
             return ""
+
+    def _texto_oficina(self, adjunto):
+        """Extrae texto de archivos de Office (.docx, .pptx, .xlsx/.xls)."""
+        ext = self._ext_adjunto(adjunto)
+        try:
+            if ext == ".docx":
+                from docx import Document
+                bytes_data = self._bytes_adjunto(adjunto)
+                import io
+                doc = Document(io.BytesIO(bytes_data))
+                partes = []
+                for p in doc.paragraphs:
+                    if p.text.strip():
+                        partes.append(p.text)
+                for t in doc.tables:
+                    for fila in t.rows:
+                        celdas = [c.text.strip() for c in fila.cells if c.text.strip()]
+                        if celdas:
+                            partes.append(" | ".join(celdas))
+                return "\n".join(partes)[:12000]
+            if ext == ".pptx":
+                from pptx import Presentation
+                import io
+                bytes_data = self._bytes_adjunto(adjunto)
+                prs = Presentation(io.BytesIO(bytes_data))
+                partes = []
+                for diapositiva in prs.slides:
+                    for shape in diapositiva.shapes:
+                        if shape.has_text_frame:
+                            for p in shape.text_frame.paragraphs:
+                                texto = "".join(r.text for r in p.runs).strip()
+                                if texto:
+                                    partes.append(texto)
+                        if shape.has_table:
+                            for fila in shape.table.rows:
+                                celdas = [c.text.strip() for c in fila.cells if c.text.strip()]
+                                if celdas:
+                                    partes.append(" | ".join(celdas))
+                return "\n".join(partes)[:12000]
+            if ext in (".xlsx", ".xls"):
+                import openpyxl
+                import io
+                bytes_data = self._bytes_adjunto(adjunto)
+                wb = openpyxl.load_workbook(io.BytesIO(bytes_data), data_only=True, read_only=True)
+                partes = []
+                for hoja in wb.worksheets:
+                    partes.append(f"Hoja: {hoja.title}")
+                    for fila in hoja.iter_rows(values_only=True):
+                        celdas = [str(c) for c in fila if c is not None and str(c).strip()]
+                        if celdas:
+                            partes.append(" | ".join(celdas))
+                return "\n".join(partes)[:12000]
+        except Exception:
+            return ""
+        return ""
 
     def _partes_adjunto_api(self, adjunto):
         ext = self._ext_adjunto(adjunto)
         if ext in EXTS_IMAGEN:
             url = self._imagen_a_base64(adjunto)
             return [{"type": "image_url", "image_url": {"url": url}}] if url else []
-        if ext in EXTS_TEXTO:
+        if ext in EXTS_TEXTO or ext in EXTS_OFICINA:
             nombre = adjunto.get("name", "archivo") if isinstance(adjunto, dict) else "archivo"
             return [{"type": "text", "text": f"Archivo adjunto: {nombre}\n\n{self._texto_adjunto(adjunto)}"}]
         return []
@@ -549,7 +608,7 @@ class App:
         ext = self._ext_adjunto(adjunto)
         if ext in EXTS_IMAGEN:
             return adjunto.get("path") or self._imagen_a_base64(adjunto)
-        if ext in EXTS_TEXTO:
+        if ext in EXTS_TEXTO or ext in EXTS_OFICINA:
             nombre = adjunto.get("name") or "Archivo adjunto"
             return (
                 "texto:"
@@ -1207,9 +1266,9 @@ class App:
             return
         if self.imagen_seleccionada and isinstance(self.imagen_seleccionada, dict):
             ext_adj = self._ext_adjunto(self.imagen_seleccionada)
-            if ext_adj not in EXTS_IMAGEN and ext_adj not in EXTS_TEXTO:
+            if ext_adj not in EXTS_IMAGEN and ext_adj not in EXTS_TEXTO and ext_adj not in EXTS_OFICINA:
                 self._agregar_mensaje_sistema(
-                    "Ese formato no lo puedo leer. Manda una imagen o un archivo de texto/código.",
+                    "Ese formato no lo puedo leer. Manda una imagen, archivo de texto/código o documento de Office (Word, PowerPoint, Excel).",
                     color="#ff6b6b",
                 )
                 return

@@ -19,15 +19,28 @@ _ls = None
 
 
 def _ls_obtener():
-    """Obtiene localStorage de JS, re-intentando si falló antes."""
+    """Obtiene localStorage de JS probando múltiples caminos (pyodide es inconsistente)."""
     global _ls
-    if _ls is None and ES_WEB:
+    if _ls is not None:
+        return _ls
+    if not ES_WEB:
+        return None
+    caminos = [
+        lambda: __import__("js").localStorage,
+        lambda: __import__("js").window.localStorage,
+        lambda: __import__("js").eval("localStorage"),
+    ]
+    for camino in caminos:
         try:
-            from js import localStorage as _ls_mod
-            _ls = _ls_mod
+            _ls = camino()
+            if _ls is not None:
+                # Verificación rápida que funcione
+                _ls.getItem("__bast_test__")
+                return _ls
         except Exception:
             _ls = None
-    return _ls
+            continue
+    return None
 
 URL_NVIDIA = "https://integrate.api.nvidia.com/v1/chat/completions"
 # La API de NVIDIA solo manda CORS para build.nvidia.com; desde el navegador
@@ -1195,25 +1208,17 @@ class App:
         if resp.status >= 400:
             cuerpo = await resp.bytes()
             raise Exception(f"HTTP {resp.status}: {cuerpo.decode('utf-8', errors='replace')[:200]}")
-        from js import TextDecoder
 
-        reader = resp.body.getReader()
-        decoder = TextDecoder.new()
-        acumulado = ""
-        while True:
-            chunk = await reader.read()
-            if chunk.done:
-                break
-            acumulado += decoder.decode(chunk.value, {"stream": True})
-            while "\n" in acumulado:
-                linea, acumulado = acumulado.split("\n", 1)
-                delta = self._delta_desde_linea_sse(linea.strip())
-                if delta is None:
-                    return
-                if delta:
-                    yield delta
-        if acumulado.strip():
-            delta = self._delta_desde_linea_sse(acumulado.strip())
+        # En pyodide/WASM, resp.body.getReader() no funciona de forma fiable.
+        # Leemos el cuerpo completo y parseamos las líneas SSE nosotros mismos.
+        cuerpo = await resp.bytes()
+        texto = cuerpo.decode("utf-8", errors="replace")
+
+        for linea in texto.split("\n"):
+            linea = linea.strip()
+            delta = self._delta_desde_linea_sse(linea)
+            if delta is None:
+                return
             if delta:
                 yield delta
 

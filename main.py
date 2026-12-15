@@ -17,6 +17,27 @@ ES_WEB = sys.platform == "emscripten"
 
 _ls = None
 
+# ft.SharedPreferences (Flet 1.1.4): persistencia oficial resuelta por Flutter
+# en el hilo principal. En web es el canal fiable: el puente `js` desde
+# pyodide puede no tener acceso a localStorage según el contexto de ejecución.
+_prefs = None
+_prefs_mirror = {}
+
+
+def _programar_prefs_set(clave, valor):
+    """Agenda una escritura async en SharedPreferences si hay loop corriendo."""
+    if _prefs is None or not ES_WEB:
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    try:
+        loop.create_task(_prefs.set(str(clave), str(valor)))
+        return True
+    except Exception:
+        return False
+
 
 def _ls_obtener():
     """Obtiene localStorage de JS probando múltiples caminos (pyodide es inconsistente)."""
@@ -117,6 +138,8 @@ def _headers_web():
 
 
 def _ls_get(clave):
+    if ES_WEB and clave in _prefs_mirror:
+        return _prefs_mirror[clave]
     _ls_ref = _ls_obtener()
     if _ls_ref is not None:
         try:
@@ -125,10 +148,17 @@ def _ls_get(clave):
         except Exception:
             pass
     # Fallback: js.eval directo si el acceso por objeto falló
-    return _ls_eval_get(clave)
+    resultado = _ls_eval_get(clave)
+    if resultado is not None:
+        return resultado
+    return _prefs_mirror.get(clave)
 
 
 def _ls_set(clave, valor):
+    if not ES_WEB:
+        return
+    _prefs_mirror[str(clave)] = str(valor)
+    _programar_prefs_set(clave, valor)
     _ls_ref = _ls_obtener()
     if _ls_ref is not None:
         try:
@@ -138,6 +168,161 @@ def _ls_set(clave, valor):
             pass
     # Fallback: js.eval directo si el acceso por objeto falló
     _ls_eval_set(clave, valor)
+
+
+async def _cargar_prefs_iniciales(al_cargar=None):
+    """Lee clave y dump de la DB desde SharedPreferences al arrancar (web).
+
+    Restaura la DB en memoria si está vacía y aplica la clave guardada.
+    Llama a `al_cargar()` al final para que la UI refresque la lista de chats.
+    """
+    global _clave_en_uso
+    if _prefs is None or not ES_WEB:
+        return
+    try:
+        clave = await _prefs.get("nvidia_key")
+        if clave:
+            _prefs_mirror["nvidia_key"] = str(clave)
+            if not _clave_en_uso:
+                _clave_en_uso = str(clave)
+                _aplicar_clave(_clave_en_uso)
+    except Exception:
+        pass
+    try:
+        dump = await _prefs.get("bast_db_v1")
+        if dump:
+            _prefs_mirror["bast_db_v1"] = str(dump)
+            conn = _conectar()
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM chats")
+            total = cur.fetchone()[0]
+            if not total:
+                conn.executescript(str(dump))
+    except Exception:
+        pass
+    if al_cargar is not None:
+        try:
+            al_cargar()
+        except Exception:
+            pass
+
+
+def _pdf_contenido_a_texto(contenido):
+    """Extrae el texto de un content stream PDF ya descomprimido (str latin-1)."""
+    partes = []
+    i = 0
+    n = len(contenido)
+
+    def dec_bytes(b):
+        if b.startswith(b"\xfe\xff"):
+            try:
+                return b[2:].decode("utf-16-be", errors="replace")
+            except Exception:
+                pass
+        return b.decode("latin-1", errors="replace")
+
+    while i < n:
+        c = contenido[i]
+        if c == "(":
+            depth = 1
+            i += 1
+            buf = bytearray()
+            while i < n and depth > 0:
+                ch = contenido[i]
+                if ch == "\\" and i + 1 < n:
+                    nxt = contenido[i + 1]
+                    escapes = {"n": 10, "r": 13, "t": 9, "b": 8, "f": 12, "(": 40, ")": 41, "\\": 92}
+                    if nxt in escapes:
+                        buf.append(escapes[nxt])
+                        i += 2
+                    elif nxt.isdigit():
+                        j = i + 1
+                        digitos = ""
+                        while j < n and len(digitos) < 3 and contenido[j].isdigit():
+                            digitos += contenido[j]
+                            j += 1
+                        buf.append(int(digitos, 8) & 0xFF)
+                        i = j
+                    elif nxt in "\r\n":
+                        i += 2
+                        if nxt == "\r" and i < n and contenido[i] == "\n":
+                            i += 1
+                    else:
+                        buf.append(ord(nxt) & 0xFF)
+                        i += 2
+                elif ch == "(":
+                    depth += 1
+                    buf.append(40)
+                    i += 1
+                elif ch == ")":
+                    depth -= 1
+                    i += 1
+                    if depth > 0:
+                        buf.append(41)
+                else:
+                    buf.append(ord(ch) & 0xFF)
+                    i += 1
+            partes.append(dec_bytes(bytes(buf)))
+            continue
+        if c == "<":
+            if i + 1 < n and contenido[i + 1] == "<":
+                i += 2
+                continue
+            fin = contenido.find(">", i)
+            if fin == -1:
+                break
+            hx = re.sub(r"[^0-9A-Fa-f]", "", contenido[i + 1:fin])
+            if len(hx) % 2:
+                hx += "0"
+            try:
+                partes.append(dec_bytes(bytes.fromhex(hx)))
+            except Exception:
+                pass
+            i = fin + 1
+            continue
+        if c.isalpha() or c in "*'\"":
+            j = i
+            while j < n and (contenido[j].isalpha() or contenido[j] in "*'\""):
+                j += 1
+            op = contenido[i:j]
+            if op in ("Td", "TD", "T*", "ET"):
+                partes.append("\n")
+            elif op == "TJ":
+                partes.append(" ")
+            i = j
+            continue
+        i += 1
+    return "".join(partes)
+
+
+def _texto_pdf_bytes(data):
+    """Extrae texto de un PDF usando solo stdlib (zlib + regex por operador).
+
+    Descomprime los streams FlateDecode y lee los strings de los operadores
+    de texto (Tj/TJ/'/"). Funciona en pyodide/WASM sin dependencias.
+    """
+    import zlib
+
+    textos = []
+    for m in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.DOTALL):
+        crudo = m.group(1)
+        contenido = None
+        for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+            try:
+                obj = zlib.decompressobj(wbits)
+                contenido = obj.decompress(crudo)
+                break
+            except Exception:
+                continue
+        if contenido is None:
+            continue
+        t = _pdf_contenido_a_texto(contenido.decode("latin-1", errors="replace"))
+        if t.strip():
+            textos.append(t)
+    salida = "\n".join(textos)
+    salida = re.sub(r"[ \t]+", " ", salida)
+    salida = re.sub(r"\n{3,}", "\n\n", salida)
+    return salida.strip()[:12000]
 
 
 NEGRO_YEREMISB = "#0a0e0a"
@@ -632,9 +817,21 @@ class App:
                             return f"[El archivo {nombre} no contiene texto extraíble]"
                         return contenido
                     except Exception as ex:
+                        try:
+                            contenido = _texto_pdf_bytes(bytes_data)
+                            if contenido.strip():
+                                return contenido
+                        except Exception:
+                            pass
                         return f"[Error al leer PDF {nombre}: {str(ex)[:200]}]"
                 else:
-                    return f"[El archivo {nombre} es un PDF; en versión web no se puede extraer texto. Pegá el contenido o usá la app de escritorio.]"
+                    try:
+                        contenido = _texto_pdf_bytes(bytes_data)
+                    except Exception:
+                        contenido = ""
+                    if contenido.strip():
+                        return contenido
+                    return f"[El archivo {nombre} es un PDF; en versión web no se pudo extraer texto automáticamente. Pegá el contenido o usá la app de escritorio.]"
 
             buf = io.BytesIO(bytes_data)
             try:
@@ -1518,10 +1715,15 @@ class App:
             expand=True,
         )
 
-        def guardar(ev):
+        async def guardar(ev):
             global _clave_en_uso
             clave = (campo_clave.value or "").strip()
             _guardar_clave(clave)
+            if ES_WEB and _prefs is not None:
+                try:
+                    await _prefs.set("nvidia_key", clave)
+                except Exception:
+                    pass
             if not clave:
                 _clave_en_uso = None
                 _obtener_clave()
@@ -1672,6 +1874,16 @@ class App:
         )
         return self.sidebar_container
 
+    def _tras_cargar_prefs(self):
+        """Tras cargar SharedPreferences: refresca en la UI los chats restaurados."""
+        try:
+            chats = listar_chats()
+            if chats:
+                self._cargar_chat_en_ui(chats[0][0])
+            self._refrescar_lista_chats()
+        except Exception:
+            pass
+
     def main(self, page: ft.Page):
         self.page = page
         page.title = "BAST AI - Asistente de IA"
@@ -1684,6 +1896,17 @@ class App:
             fuente_sg = ruta_local if os.path.exists(ruta_local) else "https://fonts.gstatic.com/s/spacegrotesk/v22/V8mQoQDjQSkFtoMM3T6r8E7mF71Q-gOoraIAEj7oUUsj.ttf"
         page.fonts = {"Space Grotesk": fuente_sg}
         page.theme = ft.Theme(font_family="Space Grotesk")
+
+        if ES_WEB:
+            global _prefs
+            try:
+                _prefs = ft.SharedPreferences()
+                page.services.append(_prefs)
+                asyncio.get_running_loop().create_task(
+                    _cargar_prefs_iniciales(self._tras_cargar_prefs)
+                )
+            except Exception:
+                _prefs = None
 
         _obtener_clave()
 

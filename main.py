@@ -1432,9 +1432,9 @@ class App:
                 on_click=lambda e, cid=chat_id, t=titulo: self._seleccionar_chat(e, cid, t),
                 ink=True,
             )
-        filas.append(fila_chat)
+            filas.append(fila_chat)
         # Asignar lista nueva (no mutar in-place): Flet 1.1.4 no siempre
-        # refleja clear()/append() sobre un ListView ya montado.
+        # refleja clear()/append() sobre un contenedor ya montado.
         self.lista_chats.controls = filas
         try:
             self.lista_chats.update()

@@ -16,11 +16,18 @@ api_key = os.environ.get("NVIDIA_API_KEY")
 ES_WEB = sys.platform == "emscripten"
 
 _ls = None
-if ES_WEB:
-    try:
-        from js import localStorage as _ls
-    except Exception:
-        _ls = None
+
+
+def _ls_obtener():
+    """Obtiene localStorage de JS, re-intentando si falló antes."""
+    global _ls
+    if _ls is None and ES_WEB:
+        try:
+            from js import localStorage as _ls_mod
+            _ls = _ls_mod
+        except Exception:
+            _ls = None
+    return _ls
 
 URL_NVIDIA = "https://integrate.api.nvidia.com/v1/chat/completions"
 # La API de NVIDIA solo manda CORS para build.nvidia.com; desde el navegador
@@ -33,20 +40,22 @@ def _headers_web():
 
 
 def _ls_get(clave):
-    if _ls is None:
+    _ls_ref = _ls_obtener()
+    if _ls_ref is None:
         return None
     try:
-        valor = _ls.getItem(clave)
+        valor = _ls_ref.getItem(clave)
         return str(valor) if valor is not None else None
     except Exception:
         return None
 
 
 def _ls_set(clave, valor):
-    if _ls is None:
+    _ls_ref = _ls_obtener()
+    if _ls_ref is None:
         return
     try:
-        _ls.setItem(clave, valor)
+        _ls_ref.setItem(clave, valor)
     except Exception:
         pass
 
@@ -65,6 +74,7 @@ EXTS_TEXTO = {
     ".rb", ".php", ".sql", ".kt", ".swift", ".rs", ".go", ".lua", ".pl",
 }
 EXTS_OFICINA = {".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls"}
+EXTS_PDF = {".pdf"}
 _DIR_BASE = os.environ.get("FLET_APP_STORAGE_DATA") or os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(_DIR_BASE, "bast_ai.db")
 CLAVE_PATH = os.path.join(_DIR_BASE, "api_key.txt")
@@ -507,7 +517,7 @@ class App:
 
     def _texto_adjunto(self, adjunto):
         ext = self._ext_adjunto(adjunto)
-        if ext in EXTS_OFICINA:
+        if ext in EXTS_OFICINA or ext in EXTS_PDF:
             return self._texto_oficina(adjunto)
         try:
             return self._bytes_adjunto(adjunto).decode("utf-8", errors="replace")[:12000]
@@ -515,7 +525,7 @@ class App:
             return ""
 
     def _texto_oficina(self, adjunto):
-        """Extrae texto de archivos de Office (.docx, .pptx, .xlsx/.xls) usando solo stdlib (funciona en pyodide/WASM)."""
+        """Extrae texto de archivos de Office y PDF usando solo stdlib (funciona en pyodide/WASM)."""
         import zipfile
         import xml.etree.ElementTree as ET
         import io
@@ -526,6 +536,25 @@ class App:
             bytes_data = self._bytes_adjunto(adjunto)
             if not bytes_data:
                 return f"[No se pudo leer el contenido de {nombre}: el archivo está vacío o no se pudieron extraer los bytes]"
+
+            if ext == ".pdf":
+                if not ES_WEB:
+                    try:
+                        import PyPDF2
+                        reader = PyPDF2.PdfReader(io.BytesIO(bytes_data))
+                        partes = []
+                        for pagina in reader.pages:
+                            texto = pagina.extract_text()
+                            if texto and texto.strip():
+                                partes.append(texto)
+                        contenido = "\n".join(partes)[:12000]
+                        if not contenido.strip():
+                            return f"[El archivo {nombre} no contiene texto extraíble]"
+                        return contenido
+                    except Exception as ex:
+                        return f"[Error al leer PDF {nombre}: {str(ex)[:200]}]"
+                else:
+                    return f"[El archivo {nombre} es un PDF; en versión web no se puede extraer texto. Pegá el contenido o usá la app de escritorio.]"
 
             buf = io.BytesIO(bytes_data)
             try:
@@ -588,7 +617,7 @@ class App:
         if ext in EXTS_IMAGEN:
             url = self._imagen_a_base64(adjunto)
             return [{"type": "image_url", "image_url": {"url": url}}] if url else []
-        if ext in EXTS_TEXTO or ext in EXTS_OFICINA:
+        if ext in EXTS_TEXTO or ext in EXTS_OFICINA or ext in EXTS_PDF:
             nombre = adjunto.get("name", "archivo") if isinstance(adjunto, dict) else "archivo"
             return [{"type": "text", "text": f"Archivo adjunto: {nombre}\n\n{self._texto_adjunto(adjunto)}"}]
         return []
@@ -622,7 +651,7 @@ class App:
         ext = self._ext_adjunto(adjunto)
         if ext in EXTS_IMAGEN:
             return adjunto.get("path") or self._imagen_a_base64(adjunto)
-        if ext in EXTS_TEXTO or ext in EXTS_OFICINA:
+        if ext in EXTS_TEXTO or ext in EXTS_OFICINA or ext in EXTS_PDF:
             nombre = adjunto.get("name") or "Archivo adjunto"
             return (
                 "texto:"
@@ -1297,9 +1326,9 @@ class App:
             return
         if self.imagen_seleccionada and isinstance(self.imagen_seleccionada, dict):
             ext_adj = self._ext_adjunto(self.imagen_seleccionada)
-            if ext_adj not in EXTS_IMAGEN and ext_adj not in EXTS_TEXTO and ext_adj not in EXTS_OFICINA:
+            if ext_adj not in EXTS_IMAGEN and ext_adj not in EXTS_TEXTO and ext_adj not in EXTS_OFICINA and ext_adj not in EXTS_PDF:
                 self._agregar_mensaje_sistema(
-                    "Ese formato no lo puedo leer. Manda una imagen, archivo de texto/código o documento de Office (Word, PowerPoint, Excel).",
+                    "Ese formato no lo puedo leer. Manda una imagen, archivo de texto/código, documento de Office (Word, PowerPoint, Excel) o PDF.",
                     color="#ff6b6b",
                 )
                 return

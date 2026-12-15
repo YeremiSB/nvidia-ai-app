@@ -686,10 +686,10 @@ class App:
 
         self.sidebar_visible = False
 
-        self.lista_chats = ft.ListView(
-            expand=True,
+        # Column simple (no ListView): el ListView nacía invisible y su
+        # viewport quedaba con altura de una sola fila (clipeaba el resto).
+        self.lista_chats = ft.Column(
             spacing=4,
-            padding=8,
         )
         self.btn_nuevo_chat = ft.IconButton(
             icon=ft.Icons.ADD,
@@ -1384,8 +1384,6 @@ class App:
     def _refrescar_lista_chats(self):
         filas = []
         chats = listar_chats()
-        if getattr(self, "lbl_chats", None) is not None:
-            self.lbl_chats.value = f"Chats ({len(chats)})"  # TEMP diagnóstico
         for chat_id, titulo, fecha in chats:
             es_activo = chat_id == self.chat_activo
             fila_chat = ft.Container(
@@ -1921,9 +1919,13 @@ class App:
                         ),
                         padding=ft.Padding.only(left=16, right=16, bottom=8),
                     ),
-                    self.lista_chats,
+                    ft.Container(
+                        content=self.lista_chats,
+                        padding=ft.Padding.only(left=8, right=8, bottom=8),
+                    ),
                 ],
                 spacing=0,
+                scroll=ft.ScrollMode.AUTO,
             ),
             width=280,
             bgcolor="#121212",

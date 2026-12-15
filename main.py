@@ -515,72 +515,70 @@ class App:
             return ""
 
     def _texto_oficina(self, adjunto):
-        """Extrae texto de archivos de Office (.docx, .pptx, .xlsx/.xls)."""
+        """Extrae texto de archivos de Office (.docx, .pptx, .xlsx/.xls) usando solo stdlib (funciona en pyodide/WASM)."""
+        import zipfile
+        import xml.etree.ElementTree as ET
+        import io
+
         ext = self._ext_adjunto(adjunto)
         nombre = adjunto.get("name", "archivo") if isinstance(adjunto, dict) else "archivo"
         try:
+            bytes_data = self._bytes_adjunto(adjunto)
+            if not bytes_data:
+                return f"[No se pudo leer el contenido de {nombre}: el archivo está vacío o no se pudieron extraer los bytes]"
+
+            buf = io.BytesIO(bytes_data)
+            try:
+                zf = zipfile.ZipFile(buf)
+            except zipfile.BadZipFile:
+                return f"[El archivo {nombre} no es un archivo Office válido]"
+
+            def xml_texto(parte):
+                try:
+                    contenido = zf.read(parte)
+                    root = ET.fromstring(contenido)
+                    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                          "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+                          "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+                          "x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+                    textos = []
+                    # Buscar todos los nodos de texto (w:t, a:t, x:v)
+                    for elem in root.iter():
+                        tag = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
+                        if tag in ("t", "v"):
+                            if elem.text and elem.text.strip():
+                                textos.append(elem.text)
+                    return textos
+                except Exception:
+                    return []
+
+            partes = []
             if ext == ".docx":
-                from docx import Document
-                import io
-                bytes_data = self._bytes_adjunto(adjunto)
-                if not bytes_data:
-                    return f"[No se pudo leer el contenido de {nombre}: el archivo está vacío o no se pudieron extraer los bytes]"
-                doc = Document(io.BytesIO(bytes_data))
-                partes = []
-                for p in doc.paragraphs:
-                    if p.text.strip():
-                        partes.append(p.text)
-                for t in doc.tables:
-                    for fila in t.rows:
-                        celdas = [c.text.strip() for c in fila.cells if c.text.strip()]
-                        if celdas:
-                            partes.append(" | ".join(celdas))
-                contenido = "\n".join(partes)[:12000]
-                if not contenido.strip():
-                    return f"[El archivo {nombre} no contiene texto extraíble]"
-                return contenido
-            if ext == ".pptx":
-                from pptx import Presentation
-                import io
-                bytes_data = self._bytes_adjunto(adjunto)
-                if not bytes_data:
-                    return f"[No se pudo leer el contenido de {nombre}: el archivo está vacío o no se pudieron extraer los bytes]"
-                prs = Presentation(io.BytesIO(bytes_data))
-                partes = []
-                for diapositiva in prs.slides:
-                    for shape in diapositiva.shapes:
-                        if shape.has_text_frame:
-                            for p in shape.text_frame.paragraphs:
-                                texto = "".join(r.text for r in p.runs).strip()
-                                if texto:
-                                    partes.append(texto)
-                        if shape.has_table:
-                            for fila in shape.table.rows:
-                                celdas = [c.text.strip() for c in fila.cells if c.text.strip()]
-                                if celdas:
-                                    partes.append(" | ".join(celdas))
-                contenido = "\n".join(partes)[:12000]
-                if not contenido.strip():
-                    return f"[El archivo {nombre} no contiene texto extraíble]"
-                return contenido
-            if ext in (".xlsx", ".xls"):
-                import openpyxl
-                import io
-                bytes_data = self._bytes_adjunto(adjunto)
-                if not bytes_data:
-                    return f"[No se pudo leer el contenido de {nombre}: el archivo está vacío o no se pudieron extraer los bytes]"
-                wb = openpyxl.load_workbook(io.BytesIO(bytes_data), data_only=True, read_only=True)
-                partes = []
-                for hoja in wb.worksheets:
-                    partes.append(f"Hoja: {hoja.title}")
-                    for fila in hoja.iter_rows(values_only=True):
-                        celdas = [str(c) for c in fila if c is not None and str(c).strip()]
-                        if celdas:
-                            partes.append(" | ".join(celdas))
-                contenido = "\n".join(partes)[:12000]
-                if not contenido.strip():
-                    return f"[El archivo {nombre} no contiene texto extraíble]"
-                return contenido
+                partes = xml_texto("word/document.xml")
+                # También headers/footers si existen
+                for i in range(1, 10):
+                    partes += xml_texto(f"word/header{i}.xml")
+                    partes += xml_texto(f"word/footer{i}.xml")
+            elif ext == ".pptx":
+                # Leer todas las diapositivas
+                for i in range(1, 50):
+                    parte = f"ppt/slides/slide{i}.xml"
+                    try:
+                        partes += xml_texto(parte)
+                    except KeyError:
+                        break
+            elif ext in (".xlsx", ".xls"):
+                for i in range(1, 50):
+                    parte = f"xl/worksheets/sheet{i}.xml"
+                    try:
+                        partes += xml_texto(parte)
+                    except KeyError:
+                        break
+
+            contenido = "\n".join(partes)[:12000]
+            if not contenido.strip():
+                return f"[El archivo {nombre} no contiene texto extraíble]"
+            return contenido
         except Exception as ex:
             return f"[Error al leer {nombre}: {str(ex)[:200]}]"
         return f"[No se pudo extraer texto de {nombre}]"

@@ -2055,11 +2055,6 @@ class App:
             self._crear_nuevo_chat(None)
         self._refrescar_lista_chats()
 
-        if ES_WEB:
-            self._agregar_mensaje_sistema(
-                f"Diagnóstico persistencia → {_prefs_diag or 'sin datos'}"
-            )
-
 
 window = App()
 ft.run(window.main)

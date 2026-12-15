@@ -1260,9 +1260,26 @@ class App:
             if self.chat_activo:
                 guardar_mensaje(self.chat_activo, "ia", acumulado)
             return
+
+        # Efecto de escritura cuando el proxy bufferiza todo el texto de golpe:
+        # si el streaming llegó en menos de 0.5s, revelar gradualmente.
         await detener_puntos()
-        md_ia.value = self._normalizar_latex(acumulado)
-        md_ia.update()
+        if ES_WEB and acumulado:
+            # Cuando el proxy bufferiza todo el texto de golpe (común en web),
+            # revelar gradualmente con efecto de escritura para que se vea streaming.
+            texto_final = self._normalizar_latex(acumulado)
+            md_ia.value = ""
+            md_ia.update()
+            paso = max(1, len(texto_final) // 40)  # ~40 frames
+            revelado = 0
+            while revelado < len(texto_final):
+                revelado = min(revelado + paso, len(texto_final))
+                md_ia.value = texto_final[:revelado]
+                md_ia.update()
+                await asyncio.sleep(0.025)
+        elif acumulado:
+            md_ia.value = self._normalizar_latex(acumulado)
+            md_ia.update()
         if self.chat_activo:
             guardar_mensaje(self.chat_activo, "ia", acumulado)
 

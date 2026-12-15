@@ -1280,11 +1280,11 @@ class App:
     def _crear_nuevo_chat(self, e):
         chat_id = crear_chat()
         self._cargar_chat_en_ui(chat_id)
-        self._refrescar_lista_chats()
         self.chip_imagen.visible = False
         if self.chip_row.current is not None:
             self.chip_row.current.visible = False
         self._cerrar_sidebar()
+        self._refrescar_lista_chats()
         self.page.update()
 
     def _eliminar_chat_dialog(self, chat_id, titulo):
@@ -1873,15 +1873,16 @@ class App:
 
     def _toggle_sidebar(self, e):
         self.sidebar_visible = not self.sidebar_visible
+        self.sidebar_container.visible = self.sidebar_visible
+        if getattr(self, "sidebar_scrim", None) is not None:
+            self.sidebar_scrim.visible = self.sidebar_visible
         if self.sidebar_visible:
-            # Reconstruir siempre al abrir: garantiza que la lista refleje la DB.
+            # Refrescar DESPUÉS de hacerlo visible: el cliente descarta
+            # parches de hijos en subárboles invisibles y nunca los reenvía.
             try:
                 self._refrescar_lista_chats()
             except Exception:
                 pass
-        self.sidebar_container.visible = self.sidebar_visible
-        if getattr(self, "sidebar_scrim", None) is not None:
-            self.sidebar_scrim.visible = self.sidebar_visible
         self.page.update()
 
     def _sidebar(self):

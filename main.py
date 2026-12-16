@@ -591,6 +591,37 @@ def actualizar_titulo_chat(chat_id, nuevo_titulo):
     _cerrar(conn)
 
 
+def obtener_titulo_chat(chat_id):
+    conn = _conectar()
+    cur = conn.cursor()
+    cur.execute("SELECT titulo FROM chats WHERE id = ?", (chat_id,))
+    fila = cur.fetchone()
+    _cerrar(conn)
+    return fila[0] if fila else "Nueva conversación"
+
+
+def _es_primer_mensaje_usuario(chat_id):
+    conn = _conectar()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT COUNT(*) FROM mensajes WHERE chat_id = ? AND rol = 'usuario' AND texto <> ''",
+        (chat_id,),
+    )
+    n = cur.fetchone()[0]
+    _cerrar(conn)
+    return n <= 1
+
+
+def _titulo_desde_texto(texto, maximo=45):
+    limpio = " ".join((texto or "").split())
+    if not limpio:
+        return "Nueva conversación"
+    if len(limpio) <= maximo:
+        return limpio
+    corte = limpio[:maximo].rsplit(" ", 1)[0].strip() or limpio[:maximo]
+    return corte + "…"
+
+
 init_db()
 
 
@@ -1193,6 +1224,15 @@ class App:
         if guardar_db and self.chat_activo:
             path_para_db = self._valor_db_adjunto(imagen_path)
             guardar_mensaje(self.chat_activo, rol, texto, path_para_db)
+            # Título automático: al primer mensaje de texto en un chat nuevo,
+            # BAST AI renombra la conversación a partir de ese mensaje.
+            if (
+                rol == "usuario"
+                and obtener_titulo_chat(self.chat_activo) == "Nueva conversación"
+                and _es_primer_mensaje_usuario(self.chat_activo)
+            ):
+                actualizar_titulo_chat(self.chat_activo, _titulo_desde_texto(texto))
+                self._refrescar_lista_chats()
 
     async def animar(self):
         try:

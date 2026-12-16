@@ -39,7 +39,9 @@
       saved_at: Math.floor(Date.now() / 1000)
     };
     if (session.access_token) {
-      localStorage.setItem("flutter.bast_session", JSON.stringify(session));
+      // Doble stringify: SharedPreferences (Flutter web) guarda strings como
+      // JSON "..." y al leer decodifica una vez; asi la app recibe el texto JSON.
+      localStorage.setItem("flutter.bast_session", JSON.stringify(JSON.stringify(session)));
       document.getElementById("msg").textContent =
         "Sesión guardada. Vuelve a la pestaña de BAST AI y recárgala: ya estarás dentro.";
       // En escritorio (sin misma pestaña) mostramos el codigo para pegar a mano.

@@ -25,6 +25,165 @@ _prefs_mirror = {}
 _prefs_pendientes = {}
 _prefs_diag = ""
 
+# Cuentas opcionales con Google + Supabase (ver supabase/CUENTAS-GOOGLE.md).
+# Sin configurar (vacíos) la app funciona igual que hoy: todo local.
+# La clave de NVIDIA NUNCA se envía a Supabase; solo se sincronizan chats.
+SUPABASE_URL = ""
+SUPABASE_ANON_KEY = ""
+_sesion_bast = None  # dict con access_token/refresh_token/expires_in/saved_at
+
+
+def _supabase_ok():
+    return bool(SUPABASE_URL and SUPABASE_ANON_KEY)
+
+
+def _jwt_payload(token):
+    """Decodifica (sin verificar) el payload de un JWT: solo para leer sub/email."""
+    try:
+        parte = str(token).split(".")[1]
+        parte += "=" * (-len(parte) % 4)
+        return json.loads(base64.urlsafe_b64decode(parte.encode()).decode("utf-8", "ignore"))
+    except Exception:
+        return {}
+
+
+def _sesion_token():
+    """Access token vigente o None (sin sesión, sin configurar, o expirado)."""
+    if not _supabase_ok() or not isinstance(_sesion_bast, dict):
+        return None
+    token = str(_sesion_bast.get("access_token") or "")
+    if not token:
+        return None
+    try:
+        vence = float(_sesion_bast.get("saved_at") or 0) + float(_sesion_bast.get("expires_in") or 3600)
+        if vence and datetime.now().timestamp() >= vence:
+            return None
+    except Exception:
+        pass
+    return token
+
+
+def _email_sesion():
+    token = _sesion_token()
+    if not token:
+        return ""
+    return str(_jwt_payload(token).get("email") or "")
+
+
+def _guardar_sesion(sesion):
+    global _sesion_bast
+    _sesion_bast = sesion if isinstance(sesion, dict) and sesion.get("access_token") else None
+    if _sesion_bast:
+        _ls_set("bast_session", json.dumps(_sesion_bast))
+    return _sesion_bast
+
+
+def _limpiar_sesion():
+    global _sesion_bast
+    _sesion_bast = None
+    _prefs_mirror.pop("bast_session", None)
+    _ls_set("bast_session", "")
+
+
+def _mensajes_de_chat(chat_id):
+    conn = _conectar()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT rol, texto, imagen_path, fecha FROM mensajes WHERE chat_id = ? ORDER BY id",
+        (chat_id,),
+    )
+    filas = cur.fetchall()
+    _cerrar(conn)
+    return [
+        {"rol": r[0], "texto": r[1], "imagen_path": r[2], "fecha": r[3]}
+        for r in filas
+    ]
+
+
+def _sincronizar_chats():
+    """Sube chats locales y baja los de la cuenta. Nunca rompe la app: ante
+    cualquier error devuelve False y todo sigue en modo local."""
+    try:
+        token = _sesion_token()
+        if not token:
+            return False
+        user_id = str(_jwt_payload(token).get("sub") or "")
+        if not user_id:
+            return False
+        base = SUPABASE_URL.rstrip("/")
+        headers = {
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+
+        def pedir(ruta, metodo="GET", datos=None, extra=None):
+            cab = dict(headers)
+            if extra:
+                cab.update(extra)
+            req = urllib.request.Request(
+                base + ruta,
+                data=json.dumps(datos).encode("utf-8") if datos is not None else None,
+                headers=cab,
+                method=metodo,
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                cuerpo = resp.read().decode("utf-8", "ignore")
+                return json.loads(cuerpo) if cuerpo.strip() else None
+
+        remotos = pedir("/rest/v1/chats?select=id,titulo,fecha_actualizacion,mensajes") or []
+        locales = listar_chats()  # [(id, titulo, fecha_actualizacion)]
+        ids_locales = {f[0] for f in locales}
+
+        # Bajar: chats de la cuenta que no existen en este dispositivo.
+        ahora = datetime.now().isoformat()
+        for remoto in remotos:
+            rid = str(remoto.get("id") or "")
+            if not rid or rid in ids_locales:
+                continue
+            conn = _conectar()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT OR IGNORE INTO chats (id, titulo, fecha_actualizacion) VALUES (?, ?, ?)",
+                (rid, str(remoto.get("titulo") or "Nueva conversación"),
+                 str(remoto.get("fecha_actualizacion") or ahora)),
+            )
+            for m in remoto.get("mensajes") or []:
+                if isinstance(m, dict):
+                    cur.execute(
+                        "INSERT INTO mensajes (chat_id, rol, texto, imagen_path, fecha) VALUES (?, ?, ?, ?, ?)",
+                        (rid, str(m.get("rol") or "usuario"), str(m.get("texto") or ""),
+                         m.get("imagen_path"), str(m.get("fecha") or ahora)),
+                    )
+            conn.commit()
+            _cerrar(conn)
+            ids_locales.add(rid)
+        if remotos:
+            _marcar_sucia()
+
+        # Subir: todos los chats locales (upsert por id; RLS limita a la cuenta).
+        filas = [
+            {
+                "id": f[0],
+                "user_id": user_id,
+                "titulo": f[1],
+                "fecha_actualizacion": f[2],
+                "actualizado_en": datetime.now().isoformat(),
+                "mensajes": _mensajes_de_chat(f[0]),
+            }
+            for f in locales
+        ]
+        if filas:
+            pedir(
+                "/rest/v1/chats",
+                metodo="POST",
+                datos=filas,
+                extra={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+        return True
+    except Exception:
+        return False
+
 
 def _programar_prefs_set(clave, valor):
     """Agenda una escritura async en SharedPreferences; si no hay loop, queda pendiente."""
@@ -203,6 +362,16 @@ async def _cargar_prefs_iniciales():
                 _aplicar_clave(_clave_en_uso)
     except Exception as ex:
         partes.append(f"clave ERROR {ex!r}")
+    try:
+        # Sesión de cuenta (Google+Supabase): la página auth-callback.html la
+        # guarda en localStorage como flutter.bast_session (string JSON).
+        cruda = await _prefs.get("bast_session")
+        if cruda:
+            _prefs_mirror["bast_session"] = str(cruda)
+            _guardar_sesion(json.loads(str(cruda)))
+            partes.append(f"sesion={'sí' if _sesion_bast else 'no'}")
+    except Exception as ex:
+        partes.append(f"sesion ERROR {ex!r}")
     try:
         dump = await _prefs.get("bast_db_v1")
         if dump:
@@ -1827,6 +1996,53 @@ class App:
                     "Clave borrada; se usará NVIDIA_API_KEY si está configurada."
                 )
 
+        # Cuenta opcional (Google + Supabase): solo si hay credenciales en el codigo.
+        controles_extra = []
+        if _supabase_ok():
+            controles_extra.append(
+                ft.Text(
+                    "Cuenta (opcional): sincroniza tus chats entre dispositivos. "
+                    "Tu clave de NVIDIA nunca sube a la nube.",
+                    size=13,
+                    color="#e0e0e0",
+                    font_family="Space Grotesk",
+                )
+            )
+            if _sesion_token():
+                controles_extra.append(
+                    ft.Text(
+                        f"Sesión activa: {_email_sesion() or 'cuenta'}",
+                        size=13,
+                        color=VERDE_YEREMISB_CLARO,
+                        font_family="Space Grotesk",
+                    )
+                )
+                controles_extra.append(
+                    ft.TextButton(
+                        "Sincronizar ahora",
+                        icon=ft.Icons.SYNC,
+                        on_click=self._sincronizar_ahora,
+                        style=ft.ButtonStyle(color=VERDE_YEREMISB_CLARO),
+                    )
+                )
+                controles_extra.append(
+                    ft.TextButton(
+                        "Cerrar sesión",
+                        icon=ft.Icons.LOGOUT,
+                        on_click=self._cerrar_sesion_bast,
+                        style=ft.ButtonStyle(color="#888888"),
+                    )
+                )
+            else:
+                controles_extra.append(
+                    ft.TextButton(
+                        "Iniciar sesión con Google",
+                        icon=ft.Icons.LOGIN,
+                        on_click=self._iniciar_sesion_google,
+                        style=ft.ButtonStyle(color=VERDE_YEREMISB_CLARO),
+                    )
+                )
+
         dialog = ft.AlertDialog(
             modal=True,
             bgcolor=NEGRO_YEREMISB,
@@ -1851,6 +2067,7 @@ class App:
                         on_click=self._mostrar_ayuda_clave,
                         style=ft.ButtonStyle(color=VERDE_YEREMISB_CLARO),
                     ),
+                    *controles_extra,
                 ],
                 tight=True,
                 spacing=10,
@@ -1870,6 +2087,42 @@ class App:
             actions_alignment=ft.MainAxisAlignment.END,
         )
         self.page.show_dialog(dialog)
+
+    async def _iniciar_sesion_google(self, e):
+        if self.url_launcher is None:
+            self.url_launcher = ft.UrlLauncher()
+            self.page.services.append(self.url_launcher)
+            self.page.update()
+        base = SUPABASE_URL.rstrip("/")
+        destino = "https://ai.yeremisb.com/auth-callback.html"
+        url = (
+            f"{base}/auth/v1/authorize?provider=google"
+            f"&redirect_to={urllib.request.quote(destino, safe='')}"
+        )
+        try:
+            await self.url_launcher.launch_url(url)
+            self._agregar_mensaje_sistema(
+                "Se abrió Google en tu navegador. Al terminar el acceso, "
+                "vuelve aquí y recarga la app: entrarás con tu cuenta."
+            )
+        except Exception as ex:
+            self._agregar_mensaje_sistema(f"No se pudo abrir Google: {ex}", color="#ff6b6b")
+
+    def _sincronizar_ahora(self, e):
+        ok = _sincronizar_chats()
+        self.page.pop_dialog()
+        self._agregar_mensaje_sistema(
+            "Chats sincronizados con tu cuenta." if ok
+            else "No se pudo sincronizar (revisa tu conexión y vuelve a intentarlo)."
+        )
+        self._refrescar_lista_chats()
+
+    def _cerrar_sesion_bast(self, e):
+        _limpiar_sesion()
+        self.page.pop_dialog()
+        self._agregar_mensaje_sistema(
+            "Sesión cerrada. Tus chats locales se quedan en este dispositivo."
+        )
 
     def _mostrar_ayuda_clave(self, e):
         dialog = ft.AlertDialog(
@@ -2022,6 +2275,13 @@ class App:
                     pass
                 await _cargar_prefs_iniciales()
                 await _descargar_prefs_pendientes()
+                # Con cuenta activa: sincronizar chats en segundo plano lógico
+                # (si falla, la app sigue en modo local sin efecto visible).
+                if _sesion_token():
+                    try:
+                        _sincronizar_chats()
+                    except Exception:
+                        pass
 
         _obtener_clave()
 

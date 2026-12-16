@@ -9,7 +9,9 @@ name = "bast-supabase-proxy"
 main = "supabase-proxy.js"
 compatibility_date = "2025-01-01"
 
-# Ruta del dominio bonito (se activa al desplegar si la zona es de esta cuenta):
-# routes = [
-#   { pattern = "auth.yeremisb.com/*", zone_name = "yeremisb.com" },
-# ]
+# Dominio bonito como Custom Domain: Cloudflare crea el registro DNS y
+# emite/renueva el certificado automaticamente (la ruta clasica dejaba un
+# certificado vencido en el borde).
+routes = [
+  { pattern = "auth.yeremisb.com", custom_domain = true },
+]

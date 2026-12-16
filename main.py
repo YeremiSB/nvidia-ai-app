@@ -28,7 +28,7 @@ _prefs_diag = ""
 # Cuentas opcionales con Google + Supabase (ver supabase/CUENTAS-GOOGLE.md).
 # Sin configurar (vacíos) la app funciona igual que hoy: todo local.
 # La clave de NVIDIA NUNCA se envía a Supabase; solo se sincronizan chats.
-SUPABASE_URL = "https://frsrxnoaxggzzsiqkjcg.supabase.co"
+SUPABASE_URL = "https://auth.yeremisb.com"  # proxy Cloudflare -> Supabase (dominio bonito)
 SUPABASE_ANON_KEY = "sb_publishable_LacrWDhLgP8tkf0tkDlSGQ_cYlDhAV-"  # clave pública (publishable); la protege RLS
 _sesion_bast = None  # dict con access_token/refresh_token/expires_in/saved_at
 
@@ -115,6 +115,9 @@ def _sincronizar_chats():
             "apikey": SUPABASE_ANON_KEY,
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
+            # Sin User-Agent explicito, Cloudflare (proxy auth.yeremisb.com)
+            # responde 403 error 1010 a clientes sin UA de navegador.
+            "User-Agent": "BAST-AI/1.0",
         }
 
         def pedir(ruta, metodo="GET", datos=None, extra=None):

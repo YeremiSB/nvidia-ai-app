@@ -28,8 +28,8 @@ _prefs_diag = ""
 # Cuentas opcionales con Google + Supabase (ver supabase/CUENTAS-GOOGLE.md).
 # Sin configurar (vacíos) la app funciona igual que hoy: todo local.
 # La clave de NVIDIA NUNCA se envía a Supabase; solo se sincronizan chats.
-SUPABASE_URL = ""
-SUPABASE_ANON_KEY = ""
+SUPABASE_URL = "https://frsrxnoaxggzzsiqkjcg.supabase.co"
+SUPABASE_ANON_KEY = "sb_publishable_LacrWDhLgP8tkf0tkDlSGQ_cYlDhAV-"  # clave pública (publishable); la protege RLS
 _sesion_bast = None  # dict con access_token/refresh_token/expires_in/saved_at
 
 

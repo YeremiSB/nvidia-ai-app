@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>BAST AI — iniciando sesión…</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { margin:0; min-height:100vh; display:grid; place-items:center;
+         background:#0a0e0a; color:#fff; font-family:"Segoe UI",system-ui,sans-serif; }
+  .card { text-align:center; padding:32px 40px; border:1px solid #2a332a;
+          border-radius:16px; background:#0f130f; max-width:420px; }
+  .dot { color:#43d17a; font-weight:700; }
+  p { color:#c2ccc2; line-height:1.5; }
+  code { color:#43d17a; word-break:break-all; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>BAST<span class="dot">.</span>AI</h1>
+  <p id="msg">Completando tu acceso con Google…</p>
+  <p id="manual" style="display:none">
+    Si esta pestaña no se cierra sola, copia este código y pégalo
+    en la app (Configuración → Iniciar sesión → Pegar código):<br><br>
+    <code id="code"></code>
+  </p>
+</div>
+<script>
+  // Supabase OAuth (flujo implicito) regresa con #access_token=...&refresh_token=...&expires_in=...
+  // Guardamos la sesion donde la app la lee al arrancar:
+  // SharedPreferences en web = localStorage del hilo principal con claves "flutter.<key>".
+  (function () {
+    var hash = window.location.hash.replace(/^#/, "");
+    var qs = window.location.search.replace(/^\?/, "");
+    var params = new URLSearchParams(hash || qs);
+    var session = {
+      access_token: params.get("access_token") || "",
+      refresh_token: params.get("refresh_token") || "",
+      expires_in: params.get("expires_in") || "3600",
+      saved_at: Math.floor(Date.now() / 1000)
+    };
+    if (session.access_token) {
+      localStorage.setItem("flutter.bast_session", JSON.stringify(session));
+      document.getElementById("msg").textContent =
+        "Sesión guardada. Vuelve a la pestaña de BAST AI y recárgala: ya estarás dentro.";
+      // En escritorio (sin misma pestaña) mostramos el codigo para pegar a mano.
+      document.getElementById("code").textContent = session.access_token;
+      document.getElementById("manual").style.display = "block";
+      setTimeout(function () { window.close(); }, 2500);
+    } else {
+      document.getElementById("msg").textContent =
+        "No llegó la sesión de Google. Cierra esta pestaña y vuelve a intentarlo desde la app.";
+    }
+  })();
+</script>
+</body>
+</html>

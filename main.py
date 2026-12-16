@@ -2039,7 +2039,7 @@ class App:
                         src="logo.png",
                         width=30,
                         height=30,
-                        fit=ft.ImageFit.COVER,
+                        fit=ft.BoxFit.COVER,
                         border_radius=8,
                     ),
                     ft.Text(

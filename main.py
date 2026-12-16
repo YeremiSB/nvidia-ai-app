@@ -332,27 +332,41 @@ def _pdf_contenido_a_texto(contenido):
 def _texto_pdf_bytes(data):
     """Extrae texto de un PDF usando solo stdlib (zlib + regex por operador).
 
-    Descomprime los streams FlateDecode y lee los strings de los operadores
-    de texto (Tj/TJ/'/"). Funciona en pyodide/WASM sin dependencias.
+    Funciona en pyodide/WASM sin dependencias. Busca todos los streams,
+    descomprime los FlateDecode y lee los strings de los operadores de texto
+    (Tj, TJ, ', "). Maneja streams con \\n o \\r\\n y comprensión de longitud
+    ausente o incorrecta.
     """
     import zlib
 
     textos = []
-    for m in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.DOTALL):
+
+    # Buscar streams tolerando \\n o \\r\\n y compresión faltante/incorrecta
+    for m in re.finditer(rb"stream\s*\r?\n(.*?)\r?\nendstream", data, re.DOTALL):
         crudo = m.group(1)
+        # Si el stream empieza con espacios/encabezado del diccionario, limpiar
+        crudo = crudo.lstrip()
         contenido = None
-        for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+        # Probar descompresión zlib (FlateDecode) y también sin comprimir
+        candidatos = [crudo]
+        for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS, 15 + 32):
             try:
                 obj = zlib.decompressobj(wbits)
                 contenido = obj.decompress(crudo)
-                break
+                if contenido:
+                    break
             except Exception:
                 continue
         if contenido is None:
+            # Último intento: usar los bytes crudos tal cual (PDF sin comprimir)
+            contenido = crudo
+        try:
+            t = _pdf_contenido_a_texto(contenido.decode("latin-1", errors="replace"))
+        except Exception:
             continue
-        t = _pdf_contenido_a_texto(contenido.decode("latin-1", errors="replace"))
         if t.strip():
             textos.append(t)
+
     salida = "\n".join(textos)
     salida = re.sub(r"[ \t]+", " ", salida)
     salida = re.sub(r"\n{3,}", "\n\n", salida)
@@ -868,6 +882,9 @@ class App:
                 return f"[No se pudo leer el contenido de {nombre}: el archivo está vacío o no se pudieron extraer los bytes]"
 
             if ext == ".pdf":
+                # Intentar PyPDF2 en escritorio; si falla o devuelve vacío,
+                # usar el extractor stdlib (funciona en web y escritorio).
+                contenido = ""
                 if not ES_WEB:
                     try:
                         import PyPDF2
@@ -877,26 +894,17 @@ class App:
                             texto = pagina.extract_text()
                             if texto and texto.strip():
                                 partes.append(texto)
-                        contenido = "\n".join(partes)[:12000]
-                        if not contenido.strip():
-                            return f"[El archivo {nombre} no contiene texto extraíble]"
-                        return contenido
-                    except Exception as ex:
-                        try:
-                            contenido = _texto_pdf_bytes(bytes_data)
-                            if contenido.strip():
-                                return contenido
-                        except Exception:
-                            pass
-                        return f"[Error al leer PDF {nombre}: {str(ex)[:200]}]"
-                else:
+                        contenido = "\n".join(partes)
+                    except Exception:
+                        contenido = ""
+                if not contenido.strip():
                     try:
                         contenido = _texto_pdf_bytes(bytes_data)
                     except Exception:
                         contenido = ""
-                    if contenido.strip():
-                        return contenido
-                    return f"[El archivo {nombre} es un PDF; en versión web no se pudo extraer texto automáticamente. Pegá el contenido o usá la app de escritorio.]"
+                if contenido.strip():
+                    return contenido[:12000]
+                return f"[El archivo {nombre} no contiene texto extraíble]"
 
             buf = io.BytesIO(bytes_data)
             try:

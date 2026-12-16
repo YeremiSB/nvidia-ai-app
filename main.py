@@ -2033,25 +2033,12 @@ class App:
                 on_click=self._toggle_sidebar,
             ),
             leading_width=44,
-            title=ft.Row(
-                [
-                    ft.Image(
-                        src="logo.png",
-                        width=30,
-                        height=30,
-                        fit=ft.BoxFit.COVER,
-                        border_radius=8,
-                    ),
-                    ft.Text(
-                        "BAST AI",
-                        size=20,
-                        weight=ft.FontWeight.BOLD,
-                        color=VERDE_YEREMISB_CLARO,
-                        font_family="Space Grotesk",
-                    ),
-                ],
-                spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            title=ft.Text(
+                "BAST AI",
+                size=20,
+                weight=ft.FontWeight.BOLD,
+                color=VERDE_YEREMISB_CLARO,
+                font_family="Space Grotesk",
             ),
             center_title=False,
             bgcolor=NEGRO_YEREMISB,

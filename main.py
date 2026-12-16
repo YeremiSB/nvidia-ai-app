@@ -2033,12 +2033,12 @@ class App:
                 on_click=self._toggle_sidebar,
             ),
             leading_width=44,
-            title=ft.Text(
-                "BAST AI",
-                size=20,
-                weight=ft.FontWeight.BOLD,
-                color=VERDE_YEREMISB_CLARO,
-                font_family="Space Grotesk",
+            title=ft.Image(
+                src="logo.png",
+                width=34,
+                height=34,
+                fit=ft.BoxFit.COVER,
+                border_radius=8,
             ),
             center_title=False,
             bgcolor=NEGRO_YEREMISB,
